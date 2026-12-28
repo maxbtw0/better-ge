@@ -249,7 +249,7 @@ fn surface(p: &Plan, junctions: &[JunctionInfo], tex: &Surface, blend: &Blending
             a
         };
         let height = |_: Vec2, s: f32| p.height(s);
-        ribbon(&way, way.frame(), span.a, span.b, &Band { tex, blend, alpha: &alpha, height: &height, cut: None, splits: Vec::new() }).write(0.02, &mut out);
+        ribbon(&way, way.frame(), span.a, span.b, &Band { tex, blend, alpha: &alpha, height: &height, cut: None, splits: Vec::new() }).write(0.02, 1.0, &mut out);
     }
     out
 }

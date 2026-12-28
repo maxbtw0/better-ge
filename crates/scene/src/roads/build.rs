@@ -179,7 +179,26 @@ fn to_entity(part: &Part, id: u32, version: u8, name: &str, inverse: Mat4, origi
     mesh
 }
 
-/// Reihenfolge der Projektionen, höhere liegen oben. Jede Lage einer Kreuzung hat ihre eigene Ebene, weil die Reihenfolge
+/// Anhebung eines Teils (m). Der GE und das Spiel zeichnen bei terrainDecals, was höher liegt, unabhängig von `decalLayer`
+/// [V, GE 10.0.14]. Zu sehen ist nur die Projektion auf dem Gelände, eine Kollision haben diese Teile nicht.
+fn lift(kind: PartKind) -> f32 {
+    const LINES: f32 = 0.5 + CROSSING_SPACE + 0.9;
+    match kind {
+        PartKind::Crossing(_) => 0.5,
+        PartKind::Patches { over: false } => LINES - 0.8,
+        PartKind::Seams { over: false } => LINES - 0.65,
+        PartKind::Lines => LINES,
+        PartKind::Patches { over: true } => LINES + 0.15,
+        PartKind::Seams { over: true } => LINES + 0.3,
+        PartKind::Dirt(_) => LINES + 1.0,
+        _ => 0.0,
+    }
+}
+
+/// Platz für die Lagen einer Kreuzung unter den Linien (m).
+pub(super) const CROSSING_SPACE: f32 = 4.0;
+
+/// Reihenfolge der Projektionen in Better GE, höhere liegen oben. Jede Lage einer Kreuzung hat ihre eigene Ebene, weil die Reihenfolge
 /// innerhalb einer Ebene nicht feststeht. Loser Belag kommt zuletzt: Er liegt auch auf den Linien.
 fn decal_layer(kind: PartKind) -> Option<u8> {
     Some(match kind {
@@ -777,7 +796,7 @@ impl MapDocument {
                 }
                 None => self.add_shape_entity(|id| Entity::Mesh(to_entity(part, id, version, &entity_name, inverse, origin))),
             };
-            let mut attrs = vec![("shapeId".to_string(), id.to_string()), ("materialIds".into(), ids.join(",")), ("translation".into(), triple(origin))];
+            let mut attrs = vec![("shapeId".to_string(), id.to_string()), ("materialIds".into(), ids.join(",")), ("translation".into(), triple(origin + inverse.transform_vector3(Vec3::Y * lift(part.kind))))];
             attrs.extend(decal_layer(part.kind).map(|n| ("decalLayer".to_string(), n.to_string())));
             match old {
                 Some(node) => {

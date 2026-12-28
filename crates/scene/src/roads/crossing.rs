@@ -234,6 +234,10 @@ pub(super) fn surfaces(layout: &Layout, j: &JunctionInfo, net: &Network, rims: &
     let paving = super::ways::pave(layout, j, net, rims, ring, height);
     let mut out: Vec<Part> = Vec::new();
     let mut count = [0usize; 2];
+    // Lagen stapeln, bei sehr vielen dichter, damit sie unter den Linien bleiben
+    let tall = [false, true].map(|over| paving.courses.iter().filter(|c| c.over == over).map(|c| c.sheet.top).sum::<f32>());
+    let tight = (super::build::CROSSING_SPACE / tall[0].max(0.01)).min(1.0);
+    let mut top = [0.0f32; 2];
     for c in &paving.courses {
         let n = &mut count[c.over as usize];
         *n += 1;
@@ -244,7 +248,9 @@ pub(super) fn surfaces(layout: &Layout, j: &JunctionInfo, net: &Network, rims: &
         };
         let kind = if c.over { PartKind::Dirt(*n as u8) } else { PartKind::Crossing(*n as u8) };
         let mut buf = Buf::default();
-        c.sheet.write(0.02, &mut buf);
+        let k = if c.over { 1.0 } else { tight };
+        c.sheet.write(0.02 + top[c.over as usize] * k, k, &mut buf);
+        top[c.over as usize] += c.sheet.top;
         out.push(Part { name, kind, subsets: vec![(Mat::Surface(c.tex.name.clone()), buf)] });
     }
     let mut seams = Buf::default();

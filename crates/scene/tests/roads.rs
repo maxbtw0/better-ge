@@ -1233,8 +1233,9 @@ fn zebra_crossings_span_the_road_and_lower_the_sidewalk() {
     assert!(n >= 6, "Hauptstraße: {n} Streifen bei {x}");
     // Gehweg am Überweg abgesenkt, weiter weg in voller Höhe
     let walk = part(&map, "road01", "sidewalk01").unwrap();
-    let road = pavement(&map);
-    let ground = |q: Vec2| road.iter().filter_map(|t| opacity(t, &t.map(|v| v.y), q)).fold(f32::MIN, f32::max);
+    // Der Belag ist für den GE angehoben, die Fahrbahn ist das angepasste Gelände
+    map.generate_roads(None, true).unwrap();
+    let ground = |q: Vec2| map.terrain_height_at(q.x, q.y).unwrap();
     let low = walk_top(&map, walk, Vec2::new(x - 1.0, -6.4)).expect("Gehweg");
     let high = walk_top(&map, walk, Vec2::new(x + 12.0, -6.4)).expect("Gehweg");
     let (g0, g1) = (ground(Vec2::new(x - 1.0, -5.0)), ground(Vec2::new(x + 12.0, -5.0)));
@@ -1510,4 +1511,76 @@ fn settings_saved_before_the_new_pavement_still_load() {
     let j = &net.junctions[0];
     assert_eq!((net.left_hand_traffic, j.radius, j.core.as_str(), j.flow, j.lane_width), (true, 9.0, "", Flow::Auto, 0.0));
     assert!(j.arms[0].left && !j.arms[0].line && j.arms[0].soft > 0.0 && net.blending == Default::default());
+}
+
+/// Bug (Nutzer, GE): Belag und Dreck flimmern ineinander, die Linie liegt auf dem Dreck. Der GE zeichnet, was höher liegt,
+/// `decalLayer` zählt dort nicht. Übereinander liegende Lagen brauchen deshalb Abstand, Dreck über Linien über Belag.
+#[test]
+fn overlapping_decals_are_stacked_by_height() {
+    let wear = Wear { patches: 1.0, cracks: 1.0, seams: 0.5, ..Default::default() };
+    let main = Road { wear: wear.clone(), ..traffic_road(RoadKind::Main) };
+    let light = Road { surface: LIGHT.into(), ..main.clone() };
+    let set = |n: &mut Network, j: &JunctionInfo| {
+        let s = &mut n.junctions[0];
+        for a in &j.arms {
+            s.set_arm(ArmSettings { line: true, left: true, right: true, seam: true, ..s.arm(a.road_id, a.out > 0.0) });
+        }
+    };
+    let ring = |n: &mut Network, j: &JunctionInfo| {
+        set(n, j);
+        n.junctions[0].kind = JunctionKind::Roundabout;
+    };
+    type Change<'a> = &'a dyn Fn(&mut Network, &JunctionInfo);
+    let cases: [(&str, Vec<(f32, Road)>, Change); 4] = [
+        ("feldweg", vec![(180.0, main.clone()), (0.0, main.clone()), (90.0, track())], &set),
+        ("fünf", vec![(180.0, main.clone()), (0.0, main.clone()), (-60.0, light.clone()), (-120.0, main.clone()), (90.0, track())], &set),
+        ("knick", vec![(180.0, main.clone()), (30.0, light.clone()), (100.0, main.clone())], &set),
+        ("kreisel", vec![(180.0, main.clone()), (0.0, main.clone()), (90.0, light), (-80.0, track())], &ring),
+    ];
+    for (name, arms, change) in cases {
+        let map = star("stack", &arms, change);
+        // Rang des Teils, Dreiecke mit Deckkraft
+        let mut tris: Vec<(u8, String, [Vec3; 3], [f32; 3])> = Vec::new();
+        for g in map.children(map.roads_root().unwrap()) {
+            for n in map.children(g) {
+                if map.attr(n, "terrainDecal").as_deref() != Some("true") {
+                    continue;
+                }
+                let part = map.name(n);
+                let rank = if part.starts_with("dirt") { 3 } else if part == "markings" { 1 } else if part == "patches" || part == "seams" && map.name(g).starts_with("road") { 2 } else { 0 };
+                let m = map.shape_entity(map.shape_id(n).unwrap()).unwrap().as_mesh().unwrap();
+                let colors = m.colors.as_ref();
+                for (t, i) in triangles(&map, n).into_iter().zip(m.indices.as_u32().chunks_exact(3)) {
+                    let a = [0, 1, 2].map(|k| colors.map_or(1.0, |c| c[i[k] as usize][3]));
+                    tris.push((rank, format!("{}/{part}", map.name(g)), t, a));
+                }
+            }
+        }
+        let mut bad = Vec::new();
+        for x in (-60..=60).map(|k| k as f32 * 0.713) {
+            for y in (-60..=60).map(|k| k as f32 * 0.713) {
+                let q = Vec2::new(x, y);
+                // Nicht genau auf einer Kante, dort grenzen zwei Dreiecke derselben Lage aneinander
+                let well_inside = |t: &[Vec3; 3]| (0..3).all(|k| {
+                    let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+                    let (a, e, c) = (Vec2::new(a.x, a.z), Vec2::new(b.x - a.x, b.z - a.z), Vec2::new(c.x, c.z));
+                    e.perp_dot(q - a) / e.length().max(1e-6) * e.perp_dot(c - a).signum() > 0.005
+                });
+                let mut here: Vec<(u8, f32, &str, f32)> = tris.iter().filter(|t| well_inside(&t.2)).filter_map(|t| {
+                    let a = opacity(&t.2, &t.3, q).filter(|a| *a > 0.05)?;
+                    Some((t.0, opacity(&t.2, &t.2.map(|v| v.y), q)?, &t.1[..], a))
+                }).collect();
+                here.sort_by(|a, b| a.1.total_cmp(&b.1));
+                // Was unter einer deckenden Lage liegt, sieht niemand
+                if let Some(k) = here.iter().rposition(|l| l.0 == 0 && l.3 > 0.999) {
+                    let top = here[k].1;
+                    here.retain(|l| l.1 > top - 0.02);
+                }
+                // Linien derselben Farbe dürfen sich berühren, ebenso Dreiecke an gemeinsamer Kante
+                bad.extend(here.windows(2).filter(|w| w[1].1 - w[0].1 < 0.02 && !(w[0].0 == 1 && w[1].0 == 1) || w[1].0 < w[0].0).map(|w| format!("{q}: {:?} {:?}", w[0], w[1])));
+            }
+        }
+        // Einzelne Punkte, an denen sich eine Rundung mit sich selbst faltet, sind erlaubt (0,03 % der Fläche)
+        assert!(bad.len() <= 4, "{name}: {} Stellen, z. B. {:#?}", bad.len(), &bad[..bad.len().min(6)]);
+    }
 }

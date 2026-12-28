@@ -20,13 +20,15 @@ bearbeitbar. Vorbild ist das Straßenwerkzeug des LUSH Map Editors. Logik: `crat
 
 ## Bausteine
 - **Fahrbahn und Linien:** terrainDecal-Meshes mit `nonRenderable="true"` (sonst zeigt der GE Mesh und Projektion),
-  Reihenfolge nur über `decalLayer` (siehe unten). Fahrbahn: `vertexPaintShader`, Variation `alphaNoise_terrainFormat`. Weiße Linien wie im
+  Reihenfolge über die Höhe (siehe unten). Fahrbahn: `vertexPaintShader`, Variation `alphaNoise_terrainFormat`. Weiße Linien wie im
   Basegame ohne Custom Shader. Vorhandene Materialien `road_*_mat` werden wiederverwendet,
   Anpassungen im Material-Fenster bleiben also erhalten.
 - **Kreuzungsfläche:** eigenes Objekt `roads/crossingNN` (`crossing.rs`) mit Belag der durchgehenden Straße und allen
   Linien bis zum Ende der Eckausrundungen. Die Splines laufen unverändert hindurch (Entscheidung des Nutzers), nur Belag
-  und Linien der Straßen beginnen erst am Rand der Kreuzung. Ebenen (`decalLayer`): Straße 1, Kreuzungslagen 2–9,
-  Flicken unter Linien 10, Fugen 11, Linien 12, Flicken über Linien 13, Fugen 14, Dreck 15–21. Zebrastreifen je Zufahrt senken den Gehweg ab, auch am Kreisverkehr.
+  und Linien der Straßen beginnen erst am Rand der Kreuzung. Was oben liegt, entscheidet im GE
+  die Höhe der Meshes (Hinweis des Nutzers, in T29 geprüft): Straße am Boden, Kreuzungslagen ab 0,5 m, Flicken, Fugen und Linien
+  um 5,4 m, Dreck ab 6,4 m (`build.rs`, `lift`); jede Lage liegt 4 cm über der vorigen (`pave::STEP`). Befahren wird das Gelände, die
+  Belag-Meshes haben keine Kollision. `decalLayer` steigt gleich mit, danach sortiert Better GE. Zebrastreifen je Zufahrt senken den Gehweg ab, auch am Kreisverkehr.
 - **Belag der Kreuzung** (`pave.rs`, `ways.rs`, seit 2026-12-28, Vorlage: 2D-Demo `research/road_junctions/`): Jede Zufahrt ist
   eine eigene Lage mit weichem, unregelmäßigem Rand (Vertex-Alpha), nichts wird gespiegelt oder gestaucht. Der Belag wechselt
   alle 11 m auf einen zufälligen Texturabschnitt, auch auf freier Strecke. Einstellbar: eigener Belag der Kreuzung, Beginn, Übergang
@@ -51,5 +53,5 @@ bearbeitbar. Vorbild ist das Straßenwerkzeug des LUSH Map Editors. Logik: `crat
   Lizenz zur Weitergabe, deshalb liegt es weder im Repo noch im Installer. Modelle sind je Abschnitt austauschbar.
 
 ## Offen
-- GE-/Spieltest T20 und T29 (`docs/ge-tests.md`), vor allem Decal-Ebenen über 3 **[Hypothese]**, Verkehr und Reifenspuren je Bodentextur **[Hypothese]**.
+- GE-/Spieltest T20 und T29 (`docs/ge-tests.md`), vor allem Verkehr und Reifenspuren je Bodentextur **[Hypothese]**.
 - Brücken und Tunnel.

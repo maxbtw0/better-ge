@@ -65,11 +65,16 @@ pub(super) struct Spot {
     pub h: f32,
     pub uv: Vec2,
     pub a: f32,
+    /// Anhebung über `h`, siehe [`STEP`].
+    pub up: f32,
 }
+
+/// Abstand zweier Lagen (m). Der GE zeichnet bei terrainDecals, was höher liegt; gleich hohe Lagen flimmern [V, GE 10.0.14].
+pub(super) const STEP: f32 = 0.04;
 
 impl Spot {
     fn mix(&self, o: &Spot, t: f32) -> Spot {
-        Spot { q: self.q.lerp(o.q, t), h: lerp(self.h, o.h, t), uv: self.uv.lerp(o.uv, t), a: lerp(self.a, o.a, t) }
+        Spot { q: self.q.lerp(o.q, t), h: lerp(self.h, o.h, t), uv: self.uv.lerp(o.uv, t), a: lerp(self.a, o.a, t), up: lerp(self.up, o.up, t) }
     }
 }
 
@@ -85,6 +90,8 @@ pub(super) struct Edge<'a> {
 pub(super) struct Sheet {
     pub spots: Vec<Spot>,
     pub tris: Vec<[usize; 3]>,
+    /// Ab hier ist über dem Netz Platz: Jedes weitere Teilnetz liegt höher als alle davor.
+    pub top: f32,
 }
 
 /// Größte Abweichungen beim Vereinfachen: Lage (m), Höhe (m), Bild längs und quer (Anteil).
@@ -100,7 +107,7 @@ impl Limits {
     fn new(tex: &Surface, detail: f32) -> Self {
         let band = (tex.road[1] - tex.road[0]).abs().max(0.01);
         let size = Vec2::new(0.06 / tex.repeat.max(0.5), 0.06 * band / 7.0);
-        Self { place: 0.04 * detail, height: 0.1 * detail, uv: if tex.horizontal { size } else { Vec2::new(size.y, size.x) } * detail, row: 0.06 / tex.repeat.max(0.5) * detail }
+        Self { place: 0.04 * detail, height: 0.008 * detail, uv: if tex.horizontal { size } else { Vec2::new(size.y, size.x) } * detail, row: 0.06 / tex.repeat.max(0.5) * detail }
     }
 }
 
@@ -161,6 +168,7 @@ impl Sheet {
         if detail > 0.0 {
             tris = simplify(&spots, tris, &Limits::new(tex, detail), detail);
         }
+        let base = self.top;
         let mut ids = vec![usize::MAX; spots.len()];
         for t in tris {
             let area = (spots[t[1]].q - spots[t[0]].q).perp_dot(spots[t[2]].q - spots[t[0]].q);
@@ -170,7 +178,9 @@ impl Sheet {
             let t = t.map(|k| {
                 if ids[k] == usize::MAX {
                     ids[k] = self.spots.len();
-                    self.spots.push(spots[k]);
+                    let s = spots[k];
+                    self.top = self.top.max(base + s.up + STEP);
+                    self.spots.push(Spot { up: base + s.up, ..s });
                 }
                 ids[k]
             });
@@ -181,14 +191,16 @@ impl Sheet {
 
     pub fn append(&mut self, o: Sheet) {
         let n = self.spots.len();
-        self.spots.extend(o.spots);
+        let base = self.top;
+        self.top += o.top;
+        self.spots.extend(o.spots.into_iter().map(|s| Spot { up: s.up + base, ..s }));
         self.tris.extend(o.tris.into_iter().map(|t| t.map(|k| k + n)));
     }
 
-    /// Hängt das Netz `up` Meter über der Fahrbahn an.
-    pub fn write(&self, up: f32, out: &mut Buf) {
+    /// Hängt das Netz `up` Meter über der Fahrbahn an, den Abstand der Lagen mal `tight`.
+    pub fn write(&self, up: f32, tight: f32, out: &mut Buf) {
         let ids: Vec<u32> = self.spots.iter().map(|s| {
-            let v = Vertex { p: glam::Vec3::new(s.q.x, s.h + up, s.q.y), n: glam::Vec3::Y, uv: s.uv, alpha: s.a };
+            let v = Vertex { p: glam::Vec3::new(s.q.x, s.h + s.up * tight + up, s.q.y), n: glam::Vec3::Y, uv: s.uv, alpha: s.a };
             out.vertex(v.p, v.n, v.uv, v.alpha)
         }).collect();
         for t in &self.tris {
@@ -449,6 +461,17 @@ impl Cell {
         if self.first { 1.0 } else { ((u - self.a) / RAMP).clamp(0.0, 1.0) }
     }
 
+    /// Anhebung bei `u`: Im Übergang liegt der Abschnitt über dem vorigen, danach sinkt er bis zum nächsten wieder ab.
+    /// So wächst der Stapel auch auf langen Straßen nicht.
+    pub fn up(&self, u: f32) -> f32 {
+        if self.first { 0.0 } else { 4.0 * STEP * ((self.next() - u) / (self.next() - self.ramped()).max(0.01)).clamp(0.0, 1.0) }
+    }
+
+    /// Hier beginnt der nächste Abschnitt.
+    pub fn next(&self) -> f32 {
+        self.end - RAMP
+    }
+
     /// Ende des Übergangs.
     pub fn ramped(&self) -> f32 {
         self.a + RAMP
@@ -548,7 +571,7 @@ mod tests {
     fn flat(nx: usize, ny: usize, a: impl Fn(Vec2) -> f32) -> Vec<Vec<Spot>> {
         (0..=ny).map(|i| (0..=nx).map(|j| {
             let q = Vec2::new(j as f32, i as f32) * 0.5;
-            Spot { q, h: 0.0, uv: Vec2::new(q.y / 16.0, q.x / 16.0), a: a(q) }
+            Spot { q, h: 0.0, uv: Vec2::new(q.y / 16.0, q.x / 16.0), a: a(q), up: 0.0 }
         }).collect()).collect()
     }
 

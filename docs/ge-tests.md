@@ -672,3 +672,7 @@ alten Straße, Abbiegestreifen, fünf Arme, großer Radius, Kreisverkehr.
 2. Stimmt die Reihenfolge der Decals (Ebenen 1–21): Dreck über den Linien, Flicken und Fugen über dem Asphalt?
 3. Sind die Übergänge zwischen den Belägen so weich wie in Better GE, ohne Löcher und Kanten?
 4. Im Spiel: Nutzt der Verkehr die Abbiegestreifen und bleibt er auf der Fahrbahn?
+
+Ergebnis 1 (2026-12-28, GE 10.0.14): Belag und Dreck flimmerten, Linien lagen auf dem Dreck. Ursache: Der GE ordnet nach Höhe,
+nicht nach `decalLayer`. Lagen gestaffelt, danach im GE fotografiert (`research/ge_shot.py`): Reihenfolge stimmt, keine Streifen ✅.
+Offen: Fragen 1 (Konsole vollständig) und 4 (Spiel).

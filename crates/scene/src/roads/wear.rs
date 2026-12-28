@@ -4,7 +4,7 @@ use glam::{Vec2, Vec3};
 
 use super::layout::{JunctionInfo, MedianUse, Plan, SIGN};
 use super::mesh::{point, Buf, Mat, Part, PartKind};
-use super::pave::{lerp, Dice, Sheet, Spot};
+use super::pave::{lerp, Dice, Sheet, Spot, STEP};
 use super::path::right;
 use super::{Network, Wear};
 
@@ -118,7 +118,7 @@ pub(super) fn build(p: &Plan, junctions: &[JunctionInfo], net: &Network) -> Vec<
         let rows: Vec<Vec<Spot>> = along.iter().enumerate().map(|(i, x)| across.iter().enumerate().map(|(j, y)| {
             let v = point(p, s + l * (x - 0.5), lat + y * w * 0.5, 0.0);
             let border = i == 0 || i == last || j == 0 || j == 3;
-            Spot { q: Vec2::new(v.x, v.z), h: v.y, uv: super::mesh::uv(&tex, shift + l * x, mid + y * dv), a: if border && !tar { 0.0 } else { 1.0 - 0.1 * worn } }
+            Spot { q: Vec2::new(v.x, v.z), h: v.y, uv: super::mesh::uv(&tex, shift + l * x, mid + y * dv), a: if border && !tar { 0.0 } else { 1.0 - 0.1 * worn }, up: 0.0 }
         }).collect()).collect();
         let mut sheet = Sheet::default();
         sheet.lattice(&rows, &along, &across, None, &tex, net.blending.detail);
@@ -126,7 +126,7 @@ pub(super) fn build(p: &Plan, junctions: &[JunctionInfo], net: &Network) -> Vec<
             fills.push((tex.name.clone(), Buf::default()));
             fills.len() - 1
         });
-        sheet.write(0.025, &mut fills[at].1);
+        sheet.write(0.025, 1.0, &mut fills[at].1);
         if tar {
             let corner = |x: f32, y: f32| {
                 let v = point(p, s + l * (x - 0.5), lat + y * w * 0.5, 0.0);
@@ -136,11 +136,12 @@ pub(super) fn build(p: &Plan, junctions: &[JunctionInfo], net: &Network) -> Vec<
                 seam(&(0..=steps).map(|i| corner(i as f32 / steps as f32, y)).collect::<Vec<_>>(), 0.09, &height, &mut seams);
             }
             for x in [0.0, 1.0] {
-                seam(&[corner(x, 1.0), corner(x, -1.0)], 0.09, &height, &mut seams);
+                seam(&[corner(x, 1.0), corner(x, -1.0)], 0.09, &|q| height(q) + STEP, &mut seams);
             }
         }
     }
     // Netzrisse: Ausschnitte aus der unteren Hälfte von roadDecals
+    let mut torn: Vec<[f32; 4]> = Vec::new();
     for _ in 0..(wear.cracks.clamp(0.0, 5.0) * metres / 6.0).round() as usize {
         let l = dice.roll(2.0, 5.0);
         let (w, s) = (l * 0.45, place(dice.roll(0.0, metres)));
@@ -149,9 +150,14 @@ pub(super) fn build(p: &Plan, junctions: &[JunctionInfo], net: &Network) -> Vec<
         if !fits(s, lat, w, l) {
             continue;
         }
+        // Risse liegen nie aufeinander
+        if torn.iter().any(|t| (t[0] - s).abs() < (t[2] + l) * 0.5 && (t[1] - lat).abs() < (t[3] + w) * 0.5) {
+            continue;
+        }
+        torn.push([s, lat, l, w]);
         let row = |x: f32| {
             let u = u + 0.5 * if back { 1.0 - x } else { x };
-            Some([-1.0f32, 1.0].map(|y| super::mesh::Vertex { p: point(p, s + l * (x - 0.5), lat + y * w * 0.5, 0.03), n: Vec3::Y, uv: Vec2::new(u, 0.625 + v + y * 0.115), alpha: 1.0 }).to_vec())
+            Some([-1.0f32, 1.0].map(|y| super::mesh::Vertex { p: point(p, s + l * (x - 0.5), lat + y * w * 0.5, 0.03 + 2.0 * STEP), n: Vec3::Y, uv: Vec2::new(u, 0.625 + v + y * 0.115), alpha: 1.0 }).to_vec())
         };
         let n = (l / 1.5).ceil() as usize;
         cracks.rows((0..=n).map(|k| row(lerp(0.0, 1.0, k as f32 / n as f32))));

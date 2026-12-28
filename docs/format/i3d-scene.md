@@ -75,7 +75,10 @@ Speichern translation/rotation mit der Editor-Kamera (T2–T4). Der Editor tut d
     (f32-Rundung an Steilhängen; vorher 3,4 Mio. von 3,8 Mio. Punkten daneben, max. 12,4 m). Zeichnen direkt nach dem
     Terrain: Alpha-Blending, kein Tiefenschreiben, Tiefen-Bias (konstant 8, Steigung 2), ohne Culling.
     mapUS: 1.370 Decals → 1,56 Mio. Dreiecke (Messung vor Vertex Paint). Vertexformat mit Vertexfarben: 28 Byte.
-  - Reihenfolge [H]: `decalLayer` aufsteigend, innerhalb einer Ebene nach mittlerer Höhe der Mesh-Vertices über dem
+  - **Reihenfolge im GE [V, GE 10.0.14, T29]:** Es zeichnet das Mesh, das an der Stelle **höher liegt**, auch über größerem
+    `decalLayer` (Linie 0,04 m/Ebene 12 lag über Dreck 0,02 m/Ebene 15). Gleich hohe Lagen flimmern, auch innerhalb eines
+    Meshes. Abstände ab 0,04 m genügen, mehrere Meter Höhe schaden nicht: Zu sehen ist nur die Projektion.
+  - Reihenfolge in Better GE [weicht ab]: `decalLayer` aufsteigend, innerhalb einer Ebene nach mittlerer Höhe der Mesh-Vertices über dem
     Terrain (gestapelte Teile wie Fahrbahnmarkierung über Fahrbahn bleiben oben).
   - Alpha: Standard-Decals blenden mit Textur-Alpha × begrenztem Vertex-Alpha [H]. Für `vertexPaintShader`
     wertet der Projektionspass `alphaMap` und `ALPHA_GRADIENT` aus und erhält Vertex-Alpha über 1

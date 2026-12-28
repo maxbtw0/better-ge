@@ -14,7 +14,7 @@ use glam::Vec2;
 use super::crossing::Rim;
 use super::layout::{smooth, Arm, JunctionInfo, Layout, Plan, SIGN};
 use super::mesh::FADE;
-use super::pave::{bands, cells, lerp, noise, rim_width, ring_cells, sample, window, Edge, Sheet, Spot};
+use super::pave::{bands, cells, lerp, noise, rim_width, ring_cells, sample, window, Edge, Sheet, Spot, STEP};
 use super::path::{right, Path};
 use super::walk::arc;
 use super::{ArmSettings, Blending, Flow, Network, Surface};
@@ -197,7 +197,7 @@ fn stations(a: f32, b: f32, step: f32) -> Vec<f32> {
 /// Band entlang einer Straße, dazu Streifen für Verbreiterungen. Diese sind am Fahrbahnrand ausgerichtet, damit weder
 /// Maßstab der Textur noch Seitenstreifen sich mit der Breite ändern.
 pub(super) fn ribbon(way: &Way, frame: Frame, a: f32, b: f32, band: &Band) -> Sheet {
-    let (mut out, mut wide) = (Sheet::default(), Sheet::default());
+    let mut out = Sheet::default();
     if b - a < 0.05 {
         return out;
     }
@@ -209,7 +209,7 @@ pub(super) fn ribbon(way: &Way, frame: Frame, a: f32, b: f32, band: &Band) -> Sh
     let list = if way.path.closed { ring_cells(blend, tex, frame.seed, b) } else { cells(blend, tex, frame.seed, u0, u1) };
     let cut = band.cut.as_ref();
     for c in list {
-        let inner = [c.ramped()].into_iter().chain(band.splits.iter().map(|&s| u(s)));
+        let inner = [c.ramped(), c.next()].into_iter().chain(band.splits.iter().map(|&s| u(s)));
         let mut marks = vec![c.a.max(u0), c.end.min(u1)];
         if marks[1] - marks[0] < 0.05 {
             continue;
@@ -220,17 +220,19 @@ pub(super) fn ribbon(way: &Way, frame: Frame, a: f32, b: f32, band: &Band) -> Sh
             let step = if w[1] <= c.ramped() + 0.01 { 0.5 } else { 0.9 };
             let along: Vec<f32> = stations(w[0], w[1], step);
             let ss: Vec<f32> = along.iter().map(|&x| local(x)).collect();
-            let spot = |s: f32, x: f32, lat: f32, v: f32, share: f32, fixed: bool| {
+            let spot = |s: f32, x: f32, lat: f32, v: f32, share: f32, fixed: bool, rank: usize| {
                 let q = way.point(s, lat);
-                Spot { q, h: (band.height)(q, s), uv: c.uv(tex, x, v, fixed), a: if share > 0.0 { share * c.on(x) * (band.alpha)(q, s, lat) } else { 0.0 } }
+                Spot { q, h: (band.height)(q, s), uv: c.uv(tex, x, v, fixed), a: if share > 0.0 { share * c.on(x) * (band.alpha)(q, s, lat) } else { 0.0 }, up: c.up(x) + rank as f32 * STEP }
             };
             let sections: Vec<_> = ss.iter().map(|&s| bands(tex, 2.0 * way.half(s), n)).collect();
             for k in 0..sections[0].len() {
                 let across: Vec<f32> = sections[0][k].iter().map(|c| c.0).collect();
                 let rows: Vec<Vec<Spot>> = ss.iter().zip(&along).zip(&sections).map(|((&s, &x), sec)| {
                     let half = way.half(s);
-                    sec[k].iter().map(|&(o, v, m)| spot(s, x, frame.du * (o - half), v, m, k > 0)).collect()
+                    sec[k].iter().map(|&(o, v, m)| spot(s, x, frame.du * (o - half), v, m, k > 0, (k > 0) as usize)).collect()
                 }).collect();
+                // Die Höhe steht schon in `up`
+                out.top = 0.0;
                 out.lattice(&rows, &along, &across, cut, tex, blend.detail);
             }
             for side in 0..2 {
@@ -258,7 +260,7 @@ pub(super) fn ribbon(way: &Way, frame: Frame, a: f32, b: f32, band: &Band) -> Sh
                             let (half, more) = (way.half(s), extra(s).max(0.0));
                             let full = 2.0 * half;
                             let w = rim_width(tex, full);
-                            let reach = more + w + 0.6;
+                            let reach = (more + w).max(FADE + 0.06) + 0.6;
                             let columns = if k > 0 {
                                 let w = w.max(FADE);
                                 vec![0.0, FADE, (w * 0.55).max(FADE), w]
@@ -268,17 +270,18 @@ pub(super) fn ribbon(way: &Way, frame: Frame, a: f32, b: f32, band: &Band) -> Sh
                             columns.into_iter().map(|d| {
                                 let (v, m) = sample(&sections[r][k], if shown == 0 { d } else { full - d }, k == 0);
                                 let soft = if k > 0 { 1.0 } else { smooth((reach - d) / 0.6) };
-                                spot(s, along[r], SIGN[side] * (half + more - d), v, m * soft * smooth(more / 0.15), k > 0)
+                                spot(s, along[r], SIGN[side] * (half + more - d), v, m * soft * smooth(more / 0.15), k > 0, 2 + (k > 0) as usize)
                             }).collect()
                         }).collect();
                         let across: Vec<f32> = (0..rows[0].len()).map(|k| k as f32).collect();
-                        wide.lattice(&rows, &along[run.clone()], &across, cut, tex, blend.detail);
+                        out.top = 0.0;
+                        out.lattice(&rows, &along[run.clone()], &across, cut, tex, blend.detail);
                     }
                 }
             }
         }
     }
-    out.append(wide);
+    out.top = out.spots.iter().map(|s| s.up + STEP).fold(0.0, f32::max);
     out
 }
 
@@ -530,7 +533,7 @@ impl Site<'_> {
         let span = (share * tex.repeat).max(hi - lo) / share / 0.9;
         let spots = p.iter().map(|&q| {
             let l = place(q);
-            Spot { q, h: (self.height)(q), uv: super::mesh::uv(tex, l.x, (tex.road[0] + tex.road[1]) * 0.5 + (l.y - (lo + hi) * 0.5) / span), a: 1.0 }
+            Spot { q, h: (self.height)(q), uv: super::mesh::uv(tex, l.x, (tex.road[0] + tex.road[1]) * 0.5 + (l.y - (lo + hi) * 0.5) / span), a: 1.0, up: 0.0 }
         }).collect();
         out.add(spots, super::crossing::triangulate(&p), None, tex, 0.0);
         out
@@ -651,7 +654,7 @@ impl Site<'_> {
                         let rough = if k > 0 { (noise(g.q, 2.6, k + 40) - 0.5) * 1.4 } else { 0.0 };
                         let hidden = g.a <= 0.0 || g.u < cell.a || g.u > cell.end || g.out > covered;
                         let a = if hidden { 0.0 } else { g.a * smooth((x + lead + rough) / lead) * cell.on(g.u) };
-                        Spot { q: g.q, h: g.h, uv: cell.uv(tex, g.u, r0 + (r1 - r0) * (0.04 + 0.92 * (x + soft) / width).clamp(0.0, 1.0), false), a }
+                        Spot { q: g.q, h: g.h, uv: cell.uv(tex, g.u, r0 + (r1 - r0) * (0.04 + 0.92 * (x + soft) / width).clamp(0.0, 1.0), false), a, up: 0.0 }
                     }).collect()).collect();
                     out.rows(&rows, cut, tex, self.blend.detail);
                 }
@@ -679,7 +682,7 @@ impl Site<'_> {
             for cell in cells(self.blend, tex, frame.seed + 7 * k, u0, u1) {
                 let rows: Vec<Vec<Spot>> = grid.iter().zip(&us).map(|(row, &u)| row.iter().map(|&(q, h, v, a)| {
                     let a = if a <= 0.0 || u < cell.a || u > cell.end { 0.0 } else { a * cell.on(u) };
-                    Spot { q, h, uv: cell.uv(tex, u, v, fixed), a }
+                    Spot { q, h, uv: cell.uv(tex, u, v, fixed), a, up: 0.0 }
                 }).collect()).collect();
                 out.rows(&rows, cut, tex, self.blend.detail);
             }
@@ -867,9 +870,10 @@ pub(super) fn pave(layout: &Layout, j: &JunctionInfo, net: &Network, outlines: &
         }
     };
     // Unterlage
+    let mut under = Sheet::default();
     if ring.is_some() {
         for poly in site.underlay() {
-            lay(&core, site.plain(&poly), false);
+            under.append(site.plain(&poly));
         }
     } else {
         let mut poly = Vec::new();
@@ -882,8 +886,11 @@ pub(super) fn pave(layout: &Layout, j: &JunctionInfo, net: &Network, outlines: &
                 poly.extend(coarse(&inner, 0.12));
             }
         }
-        lay(&core, site.plain(&poly), false);
+        under = site.plain(&poly);
     }
+    // Die großen Dreiecke folgen dem Gelände nur grob, deshalb Abstand
+    under.top += 6.0 * STEP;
+    lay(&core, under, false);
     // Hauptstraße
     let mut seams = Vec::new();
     let main = &site.ways[0];
