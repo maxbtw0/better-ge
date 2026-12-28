@@ -2,6 +2,7 @@
 //! Verkehr fährt nur im Kreis: ein geschlossener Rundkurs, zwei Querstraßen, ein Kreisverkehr in der Mitte, überall
 //! Abbiegestreifen. Keine Spur endet im Leeren. Die Verkehrs-Splines des Basegames sind entfernt.
 //! Protokoll: docs/ge-tests.md (T30). Aufruf (Repo-Root): cargo run --release -p scene --example make_t30
+//! Mit einem Vorlagenordner als Argument kommt derselbe Rundkurs in diese Map: tests/T31_trafficTemplate/FS25_betterGE_trafficTemplate.
 use std::path::Path;
 
 use scene::glam::{Vec2, Vec3};
@@ -12,17 +13,18 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const GAME: &str = "C:/Program Files (x86)/Steam/steamapps/common/Farming Simulator 25";
 const OUT: &str = "tests/T30_traffic/FS25_betterGE_trafficTest";
+const OUT_TEMPLATE: &str = "tests/T31_trafficTemplate/FS25_betterGE_trafficTemplate";
 /// Halbe Größe des Rundkurses (m).
 const SIZE: Vec2 = Vec2::new(130.0, 95.0);
 
-fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+fn copy_dir(from: &Path, to: &Path, caches: bool) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
         let e = e?;
         let t = to.join(e.file_name());
         if e.file_type()?.is_dir() {
-            copy_dir(&e.path(), &t)?;
-        } else if !e.file_name().to_string_lossy().ends_with(".cache") {
+            copy_dir(&e.path(), &t, caches)?;
+        } else if caches || !e.file_name().to_string_lossy().ends_with(".cache") {
             std::fs::copy(e.path(), &t)?;
         }
     }
@@ -41,12 +43,15 @@ fn axes() -> [Vec<Vec2>; 3] {
 }
 
 fn main() -> Result<()> {
-    let out = Path::new(OUT);
+    let template = std::env::args().nth(1);
+    let out = Path::new(if template.is_some() { OUT_TEMPLATE } else { OUT });
     if out.exists() {
         std::fs::remove_dir_all(out)?;
     }
-    copy_dir(Path::new("tests/T3_localTerrain_cultivatedSquare"), out)?;
-    let mut map = MapDocument::open(out.join("mapUS.i3d"))?;
+    // Die Caches der Vorlage bleiben: Ohne terrain.occluders.cache blieb T30 im Spiel beim Laden stehen
+    copy_dir(Path::new(template.as_deref().unwrap_or("tests/T3_localTerrain_cultivatedSquare")), out, template.is_some())?;
+    let i3d = out.join(if template.is_some() { "maps/mapEU.i3d" } else { "mapUS.i3d" });
+    let mut map = MapDocument::open(&i3d)?;
     map.load_heightmap()?;
 
     // Platz mit wenig Gefälle, wenigen Objekten und ohne Felder unter den Straßen
@@ -62,7 +67,7 @@ fn main() -> Result<()> {
         let hits = near.iter().filter(|p| corridor.iter().any(|q| q.distance(**p) < 9.0)).count();
         let crops = corridor.iter().filter(|&&p| fields.iter().any(|f| f.len() > 2 && scene::fields::geom::contains(f, p + c))).count();
         // Wasser liegt in den Tälern
-        let score = (hi - lo) + steep * 6.0 + hits as f32 * 0.4 + crops as f32 * 2.0 + if lo < 45.0 { 500.0 } else { 0.0 };
+        let score = (hi - lo) + steep * 6.0 + hits as f32 * 0.4 + crops as f32 * 2.0 + if lo < 45.0 { 500.0 } else { 0.0 } + if template.is_some() { c.length() * 0.01 } else { 0.0 };
         if best.as_ref().is_none_or(|b| score < b.0) {
             best = Some((score, c, format!("Höhen {lo:.0}–{hi:.0} m, {hits} Objekte und {crops}/{} Punkte auf Feldern", corridor.len())));
         }
@@ -71,9 +76,10 @@ fn main() -> Result<()> {
     println!("Mitte {centre}: {about}");
 
     // Nur unser Verkehr soll fahren. Die Gruppe mit den Stellplätzen bleibt: Das Spiel braucht sie als letztes Kind.
-    let system = map.traffic_system().ok_or("TrafficSystem fehlt")?;
-    let old = map.children(system).into_iter().filter(|&n| map.name(n) != "parkedCars").collect();
-    map.execute(Command::DeleteNodes { nodes: old })?;
+    if let Some(system) = map.traffic_system() {
+        let old = map.children(system).into_iter().filter(|&n| map.name(n) != "parkedCars").collect();
+        map.execute(Command::DeleteNodes { nodes: old })?;
+    }
 
     let road = Road { speed: 50.0, ..Road::preset(RoadKind::Main, 2) };
     let old = Road { wear: Wear { patches: 0.5, ..Default::default() }, ..road.clone() };
@@ -96,6 +102,8 @@ fn main() -> Result<()> {
     }
     map.set_road_network(&net)?;
     println!("{:?}", map.generate_roads(None, true)?);
+
+    let system = map.traffic_system().ok_or("TrafficSystem fehlt")?;
 
     // Objekte auf der Fahrbahn versenken statt löschen: Indexpfade anderer Dateien bleiben gültig
     let roads = map.roads_root().ok_or("roads fehlt")?;
@@ -128,9 +136,12 @@ fn main() -> Result<()> {
     let yaw = (centre - p).x.atan2((centre - p).y);
     map.execute(Command::SetTransform { node: start, transform: Transform { translation, rotation_deg: Vec3::new(0.0, yaw.to_degrees(), 0.0), ..map.local_transform(start) } })?;
     println!("Start {translation}");
-    map.save(out.join("mapUS.i3d"))?;
-    drop_orphans(&out.join("mapUS.i3d"))?;
+    map.save(&i3d)?;
     std::fs::write(out.join("loadLog.lua"), LOAD_LOG)?;
+    if template.is_some() {
+        return template_mod_desc(out);
+    }
+    drop_orphans(&i3d)?;
 
     let xml = std::fs::read_to_string(Path::new(GAME).join("data/maps/mapUS/mapUS.xml"))?;
     let from = "<filename>$data/maps/mapUS/mapUS.i3d</filename>";
@@ -143,6 +154,27 @@ fn main() -> Result<()> {
     }
     std::fs::write(out.join("modDesc.xml"), MOD_DESC)?;
     println!("{OUT} geschrieben");
+    Ok(())
+}
+
+/// Eigener Name neben der Vorlage im Mod-Ordner, dazu das Ladeprotokoll.
+fn template_mod_desc(out: &Path) -> Result<()> {
+    let path = out.join("modDesc.xml");
+    let mut xml = std::fs::read_to_string(&path)?;
+    for (from, to) in [
+        ("DEIN NAME", "Better GE"),
+        ("Template Map Multifruit</en>", "Better GE traffic test (template)</en>"),
+        ("Template Map Multifrucht</de>", "Better GE Verkehrstest (Vorlage)</de>"),
+        ("id=\"MultifruitModMap\"", "id=\"BetterGETrafficTemplate\""),
+        ("    <maps>", "    <extraSourceFiles>\n        <sourceFile filename=\"loadLog.lua\"/>\n    </extraSourceFiles>\n    <maps>"),
+    ] {
+        if !xml.contains(from) {
+            return Err(format!("modDesc.xml: {from} fehlt").into());
+        }
+        xml = xml.replace(from, to);
+    }
+    std::fs::write(path, xml)?;
+    println!("{} geschrieben", out.display());
     Ok(())
 }
 
