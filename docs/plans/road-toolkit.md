@@ -37,6 +37,7 @@ bearbeitbar. Vorbild ist das Straßenwerkzeug des LUSH Map Editors. Logik: `crat
 - **Flicken und Risse** (`wear.rs`): je Straße (`Road.wear`), Teile `patches` und `seams`, nur auf festem, altem Belag.
 - **Rundkurs:** Klick auf den ersten Punkt schließt die Straße (`create_road`: Ende auf dem Anfang). Verkehr fährt nur im Kreis
   (Angabe des Nutzers). Der Anfang der Spline wandert von Kreuzungen weg (`move_loop_starts`), weil dort alle Längen beginnen.
+- **Stellplätze zuletzt:** `parkedCars` muss das letzte Kind des TrafficSystem-Nodes sein, sonst verliert das Netz eine Kreuzung.
 - **AI-Verkehr:** Abbiegespuren folgen der Verziehung ihres Streifens; ein Test prüft, dass jede Spur auf dem Belag liegt.
 - **Mittelinsel:** gepflastert oder frei (`Junction.island`). Frei heißt: kein Mesh, und „Generieren“ lässt Gelände,
   Foliage und Boden dort in Ruhe. Nur ein Streifen am Rand läuft an die Fahrbahn an. Straßenhöhen kommen dort aus

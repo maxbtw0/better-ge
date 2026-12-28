@@ -39,6 +39,8 @@ const TRAFFIC_XML: &str = "$data/maps/mapUS/config/trafficSystem.xml";
 pub const LOOP_GAP: f32 = 1.0;
 /// So viel Platz braucht der Anfang eines Rundkurses zur nächsten Kreuzung (m): Abbiegestreifen samt Verziehung.
 const LOOP_ROOM: f32 = 90.0;
+/// Stellplätze parkender Autos unter dem TrafficSystem-Node.
+const PARKED_CARS: &str = "parkedCars";
 /// Namensanfang erzeugter Verkehrs-Splines und -Gruppen.
 const TRAFFIC_PREFIX: &str = "roadToolkit_";
 
@@ -1039,6 +1041,15 @@ impl MapDocument {
                 None => self.create_group(&name, Some(system))?,
             };
             self.sync_lanes(group, lanes, inverse)?;
+        }
+        // [V GE 10.0.14, T30] Die letzte Gruppe hält das Spiel für die Parkplätze, unabhängig vom Namen. Stünde dort eine
+        // Kreuzung, fehlten ihre Spuren im Netz.
+        let parked = match self.child_named(system, PARKED_CARS) {
+            Some(g) => g,
+            None => self.create_group(PARKED_CARS, Some(system))?,
+        };
+        if self.children(system).last() != Some(&parked) {
+            self.execute(Command::MoveNode { node: parked, new_parent: Some(system), index: None, keep_world: true })?;
         }
         Ok(t.lanes.len() + t.crossroads.iter().map(|c| c.1.len()).sum::<usize>())
     }

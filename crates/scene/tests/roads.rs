@@ -240,7 +240,7 @@ fn crossing_splines_make_an_x_junction() {
 
 fn traffic_groups(map: &MapDocument) -> Vec<NodeId> {
     let Some(t) = map.traffic_system() else { return vec![] };
-    map.children(t).into_iter().filter(|&c| map.tag(c) == "TransformGroup").collect()
+    map.children(t).into_iter().filter(|&c| map.tag(c) == "TransformGroup" && map.name(c) != "parkedCars").collect()
 }
 
 /// Alle Verkehrs-Splines: Name, Punkte.
@@ -251,6 +251,10 @@ fn lanes(map: &MapDocument) -> HashMap<String, Vec<Vec3>> {
 
 /// Jedes Spline-Ende ist entweder ein Straßenende oder deckt sich mit einem Anfang.
 fn check_traffic(map: &MapDocument, open_ends: usize) {
+    // Die letzte Gruppe hält das Spiel für Parkplätze, egal wie sie heißt
+    if let Some(system) = map.traffic_system() {
+        assert_eq!(map.children(system).last().map(|&n| map.name(n)).as_deref(), Some("parkedCars"));
+    }
     let l = lanes(map);
     let starts: Vec<Vec3> = l.values().map(|p| p[0]).collect();
     let open: Vec<_> = l.iter().filter(|(_, p)| !starts.iter().any(|s| s == p.last().unwrap())).map(|x| (x.0, x.1.last())).collect();
@@ -1626,4 +1630,20 @@ fn closed_road_makes_endless_traffic() {
             assert_eq!(hole, None, "Loch im Belag");
         }
     }
+}
+
+/// Bug aus T30: Neue Kreuzungsgruppen lagen hinter `parkedCars`, das Spiel nahm die letzte als Parkplätze und ihre Spuren
+/// fehlten im Netz. Auch schon so gespeicherte Maps kommen beim nächsten Generieren in Ordnung.
+#[test]
+fn parked_cars_stay_last() {
+    let (_, mut map) = make_map("parked");
+    t_junction(&mut map, 90.0);
+    map.generate_roads(None, false).unwrap();
+    check_traffic(&map, 3);
+    let system = map.traffic_system().unwrap();
+    let parked = *map.children(system).last().unwrap();
+    map.execute(Command::MoveNode { node: parked, new_parent: Some(system), index: Some(0), keep_world: true }).unwrap();
+    map.generate_roads(None, false).unwrap();
+    check_traffic(&map, 3);
+    assert_eq!(map.children(system).iter().filter(|&&n| map.name(n) == "parkedCars").count(), 1);
 }

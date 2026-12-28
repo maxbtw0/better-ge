@@ -70,11 +70,10 @@ fn main() -> Result<()> {
     let (_, centre, about) = best.ok_or("kein Platz")?;
     println!("Mitte {centre}: {about}");
 
-    // Nur unser Verkehr soll fahren
+    // Nur unser Verkehr soll fahren. Die Gruppe mit den Stellplätzen bleibt: Das Spiel braucht sie als letztes Kind.
     let system = map.traffic_system().ok_or("TrafficSystem fehlt")?;
-    for n in map.children(system) {
-        map.execute(Command::DeleteNode { node: n })?;
-    }
+    let old = map.children(system).into_iter().filter(|&n| map.name(n) != "parkedCars").collect();
+    map.execute(Command::DeleteNodes { nodes: old })?;
 
     let road = Road { speed: 50.0, ..Road::preset(RoadKind::Main, 2) };
     let old = Road { wear: Wear { patches: 0.5, ..Default::default() }, ..road.clone() };
@@ -130,6 +129,8 @@ fn main() -> Result<()> {
     map.execute(Command::SetTransform { node: start, transform: Transform { translation, rotation_deg: Vec3::new(0.0, yaw.to_degrees(), 0.0), ..map.local_transform(start) } })?;
     println!("Start {translation}");
     map.save(out.join("mapUS.i3d"))?;
+    drop_orphans(&out.join("mapUS.i3d"))?;
+    std::fs::write(out.join("loadLog.lua"), LOAD_LOG)?;
 
     let xml = std::fs::read_to_string(Path::new(GAME).join("data/maps/mapUS/mapUS.xml"))?;
     let from = "<filename>$data/maps/mapUS/mapUS.i3d</filename>";
@@ -145,6 +146,73 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// UserAttributes gelöschter Nodes entfernen, damit nur der Verkehr von der Basegame-Map abweicht.
+fn drop_orphans(path: &Path) -> Result<()> {
+    let text = std::fs::read_to_string(path)?;
+    let id = |l: &str| l.split_once("nodeId=\"").and_then(|(_, r)| r.split_once('"')).map(|(n, _)| n.to_owned());
+    let nodes: std::collections::HashSet<String> = text.lines().filter(|l| !l.trim_start().starts_with("<UserAttribute ")).filter_map(id).collect();
+    let (mut kept, mut skip, mut dropped) = (String::with_capacity(text.len()), false, 0);
+    for l in text.split_inclusive('\n') {
+        if l.trim_start().starts_with("<UserAttribute ") && id(l).is_some_and(|n| !nodes.contains(&n)) {
+            (skip, dropped) = (true, dropped + 1);
+        }
+        if !skip {
+            kept.push_str(l);
+        }
+        if l.trim() == "</UserAttribute>" {
+            skip = false;
+        }
+    }
+    println!("{dropped} verwaiste UserAttributes entfernt");
+    Ok(std::fs::write(path, kept)?)
+}
+
+/// Meldet jeden Ladeschritt im `log.txt`: Bleibt das Laden stehen, nennt die letzte Zeile die Stelle.
+const LOAD_LOG: &str = r#"-- Better GE traffic test: writes every loading step to log.txt, so a hang names its place.
+local function wrap(class, className, name)
+    local original = class[name]
+    if type(original) ~= "function" then
+        return
+    end
+    class[name] = function(...)
+        print("betterGE> " .. className .. "." .. name)
+        return original(...)
+    end
+end
+
+local steps = {
+    TrafficSystem = {"onCreate", "new", "load", "delete"},
+    PedestrianSystem = {"onCreate", "new", "load"},
+    AISystem = {"onCreateAIRoadSpline", "loadMapData", "onTerrainLoaded", "loadCostMap"},
+    FieldUtil = {"onCreate"},
+    Ferry = {"onCreate"},
+    ShipMover = {"onCreate"},
+    ShipStatic = {"onCreate"},
+    Placeable = {"onCreate"},
+    Collectible = {"onCreate"},
+    CollectibleTarget = {"onCreate"},
+    NPCSpot = {"onCreate"},
+    SimpleHusbandry = {"onCreate"},
+    ShopTrigger = {"onCreate"},
+    AnimalLoadingTrigger = {"onCreate"},
+    DestructibleMapObjectSystem = {"onCreateGroup"},
+    Environment = {"onCreateWater", "onCreateSunLight"},
+    BaseMission = {"onCreateStoreSpawnPlace", "loadMapFinished"},
+    FSBaseMission = {"loadMapFinished", "initTerrain", "onFinishedLoading"},
+    Mission00 = {"onCreateStartPoint", "loadMission00Finished", "loadMapFinished", "loadAdditionalFilesFinished", "onStartMission"},
+}
+for className, names in pairs(steps) do
+    local class = _G[className]
+    if type(class) == "table" then
+        for _, name in ipairs(names) do
+            wrap(class, className, name)
+        end
+    else
+        print("betterGE> no class " .. className)
+    end
+end
+"#;
+
 const MOD_DESC: &str = r#"<?xml version="1.0" encoding="utf-8" standalone="no" ?>
 <modDesc descVersion="100" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://validation.gdn.giants-software.com/xml/fs25/modDesc.xsd">
     <author>Better GE</author>
@@ -159,8 +227,11 @@ const MOD_DESC: &str = r#"<?xml version="1.0" encoding="utf-8" standalone="no" ?
     </description>
     <iconFilename>icon.png</iconFilename>
     <multiplayer supported="false"/>
+    <extraSourceFiles>
+        <sourceFile filename="loadLog.lua"/>
+    </extraSourceFiles>
     <maps>
-        <map id="BetterGETrafficTest" className="Mission00" filename="$dataS/scripts/mission00.lua" configFilename="mapUS.xml" defaultVehiclesXMLFilename="$data/maps/mapUS/config/vehicles.xml" defaultPlaceablesXMLFilename="$data/maps/mapUS/config/placeables.xml" defaultItemsXMLFilename="$data/maps/mapUS/config/items.xml">
+        <map id="BetterGETrafficTest" className="Mission00" filename="$dataS/scripts/mission00.lua" configFilename="mapUS.xml" defaultVehiclesXMLFilename="$data/maps/mapUS/config/vehicles.xml" defaultHandToolsXMLFilename="$dataS/maps/handTools.xml" defaultPlaceablesXMLFilename="$data/maps/mapUS/config/placeables.xml" defaultItemsXMLFilename="$data/maps/mapUS/config/items.xml">
             <title>
                 <en>Better GE traffic test</en>
                 <de>Better GE Verkehrstest</de>

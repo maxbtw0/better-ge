@@ -3,6 +3,7 @@
 //! [V mapUS] Fahrspuren liegen direkt unter dem TrafficSystem-Node, Kreuzungen als Gruppen `crossroadsNN` mit einer
 //! Spline je Fahrbeziehung. Eine Spline endet exakt dort, wo die nächste beginnt (94 von 363 Fahrspuren gehen direkt
 //! in die nächste über, 265 in eine Kreuzungsgruppe).
+//! [V T30] Als letztes Kind muss die Gruppe `parkedCars` stehen: Das Spiel wertet die letzte Gruppe als Stellplätze.
 
 use std::collections::HashMap;
 

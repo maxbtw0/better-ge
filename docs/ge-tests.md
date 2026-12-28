@@ -686,3 +686,9 @@ Fehler im Log ✅.
 1. Startet die Map, `log.txt` ohne Fehler zu Mod oder Verkehr?
 2. Fahren Autos dauerhaft, ohne zu verschwinden oder sich zu stauen?
 3. Nutzen sie Kreisverkehr und Abbiegestreifen, bleiben sie auf der Fahrbahn?
+
+Erster Versuch im Spiel (28.12.2026): Laden bleibt bei 55 % stehen, letzte Logzeile ist das Laden der `mapUS.i3d`. Im GE nachgestellt
+(`createTrafficSystem(xml, node, bool, bool, bool, int)` läuft dort): „dead-end found“, weil die **letzte Gruppe** unter dem
+TrafficSystem-Node als Stellplätze gilt, egal wie sie heißt (sieben Umstellungen, jedes Mal fehlt genau die letzte Gruppe). Better GE hält
+`parkedCars` jetzt am Ende ✅. Ob das auch der Grund für den Hänger war, ist offen [H]: Im GE hängt nichts. Die Map enthält deshalb
+`loadLog.lua`, das jeden Ladeschritt als `betterGE> …` ins `log.txt` schreibt.
