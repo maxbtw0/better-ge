@@ -1,7 +1,8 @@
 // Kreuzungsbelag aus überlappenden Lagen. Jede Lage ist ein Netz mit UV und Deckkraft je Ecke, mehr braucht das Spiel nicht:
 //   1. Hauptstraße läuft als Band ungebrochen durch.
 //   2. Jede Einmündung läuft als Band bis in die Hauptstraße und blendet dort aus.
-//   3. In den Rundungen folgt der Belag dem Fahrbahnrand (Streifen parallel zum Rand).
+//   3. Rundungen: Asphalt läuft in Richtung der Einmündung weiter, nur ein schmaler Streifen folgt dem Rand. Bei Feldwegen
+//      folgt der ganze Belag dem Rand wie Fahrspuren.
 //   4. Flicken: dasselbe Band versetzt, fleckig darüber, gegen sichtbare Wiederholung.
 // Keine Spiegelung, keine Naht: Lagen, die aneinander anschließen, haben dort dieselben UV.
 // y zeigt nach oben, "links" = +1, Bogenlänge s in Metern.
@@ -160,7 +161,8 @@ function layout(cfg) {
     return out;
   };
   const rims = [], corners = [];
-  const line = (r, side, a, b) => { if (b - a > 0.05) rims.push(edgeLine(r, side, 0, a, b, 0.5).map(x => x.q)); };
+  const edges = [];
+  const line = (r, side, a, b) => { if (b - a > 0.05) { edges.push({ r, side, a, b }); rims.push(edgeLine(r, side, 0, a, b, 0.5).map(x => x.q)); } };
   /** Rundung zwischen Straße r (Rand `side`) und t (Rand `other`). Zu große Radien werden verkleinert. */
   const corner = (r, side, t, other, want) => {
     for (let R = want; R > 0.2; R *= 0.85) {
@@ -222,7 +224,7 @@ function layout(cfg) {
     for (const [a, b] of gaps[side].sort((x, y) => x[0] - y[0])) { line(main, side, at, a); at = Math.max(at, b); }
     line(main, side, at, M.len);
   }
-  return { roads, main, branch, corners, rims, centre, gaps };
+  return { roads, main, branch, corners, rims, edges, centre, gaps };
 }
 
 /** Entfernung zum nächsten Fahrbahnrand, über Zellen beschleunigt. */
@@ -256,14 +258,25 @@ class Mesh {
   }
 }
 
-/** Querbänder wie `mesh::bands`: [Abstand vom linken Rand, Bildlage quer]. `n` Spalten, damit jede Zeile gleich viele hat. */
-function crossBands(surf, half, n = Math.max(4, Math.ceil(2 * half / 0.6))) {
-  const full = 2 * half, [r0, r1] = surf.road;
-  const w = surf.edge ? clamp(surf.edgeWidth, FADE, full * 0.3) : FADE, inner = [];
-  for (let k = 0; k <= n; k++) { const x = w + (full - 2 * w) * k / n; inner.push([x, lerp(r0, r1, surf.edge ? k / n : x / full)]); }
-  if (!surf.edge) return [[[0, r0], ...inner, [full, r1]]];
-  const [e0, e1] = surf.edge, rim = [[0, e0], [FADE, lerp(e0, e1, FADE / w)], [w, e1]];
-  return [rim, inner, rim.map(([x, v]) => [full - x, v]).reverse()];
+/** Ausschnitt der Textur quer zur Fahrbahn. Asphalt behält seinen Maßstab und wird auf schmalen Straßen beschnitten statt
+ *  gequetscht, sonst werden aus weichen Schlieren harte Rillen. Feldwege brauchen immer beide Fahrspuren. */
+function window_(surf, width) {
+  const [r0, r1] = surf.road, native = (r1 - r0) * surf.repeat, k = surf.dirt || width > native * 0.85 ? 1 : width / native;
+  const mid = (r0 + r1) / 2, h = (r1 - r0) / 2 * k;
+  return [mid - h, mid + h];
+}
+/** Querbänder: [Abstand vom linken Rand, Bildlage quer, Deckkraft]. `n` Spalten, damit jede Zeile gleich viele hat.
+ *  Der Randstreifen liegt über der Fahrbahn und blendet nach innen aus. */
+function crossBands(surf, half, n = Math.max(4, Math.ceil(2 * half / 0.6)), squeeze = false) {
+  const full = 2 * half, w = surf.edge ? clamp(surf.edgeWidth, FADE, full * 0.3) : FADE;
+  const width = surf.edge ? full - 2 * w : full, [v0, v1] = squeeze ? surf.road : window_(surf, width), inner = [];
+  const v = x => surf.edge ? clamp(lerp(v0, v1, (x - w) / width), ...surf.road) : lerp(v0, v1, x / full);
+  for (let k = 0; k <= n; k++) { const x = w + (full - 2 * w) * k / n; inner.push([x, v(x), 1]); }
+  const soft0 = w > FADE + 0.05 ? [[FADE, v(FADE), 1]] : [];
+  const base = [[0, v(0), 1], ...soft0, ...inner, ...soft0.map(() => [full - FADE, v(full - FADE), 1]), [full, v(full), 1]];
+  if (!surf.edge) return [base];
+  const [e0, e1] = surf.edge, soft = squeeze ? 1 : 0, rim = [[0, e0, 1], [FADE, lerp(e0, e1, FADE / w), 1], [w * 0.55, lerp(e0, e1, 0.55), 1], [w, e1, soft]];
+  return [base, rim, rim.map(([x, v, a]) => [full - x, v, a]).reverse()];
 }
 
 const uvOf = (surf, along, across) => [along / surf.repeat, across];
@@ -301,9 +314,9 @@ function build(cfg) {
   const ribbon = (r, surface, a, b, alpha, name, shift = 0, flip = false) => {
     const surf = SURFACES[surface], mesh = new Mesh(surface, name), st = stations(r, a, b), k = r.ring ? wrap(r) : 1;
     const n = Math.max(4, Math.ceil(2 * Math.max(...st.map(s => r.half(s))) / 0.6)), bands = st.map(s => crossBands(surf, r.half(s), n));
-    for (let b = 0; b < bands[0].length; b++) mesh.rows(st.map((s, i) => bands[i][b].map(([x, v]) => {
+    for (let b = 0; b < bands[0].length; b++) mesh.rows(st.map((s, i) => bands[i][b].map(([x, v, m]) => {
       const q = r.path.side(s, r.half(s) - x), across = flip ? surf.road[0] + surf.road[1] - v : v;
-      return [q, uvOf(surf, s * k + shift, across), alpha(q, s, x)];
+      return [q, uvOf(surf, s * k + shift, across), m * alpha(q, s, x)];
     })));
     meshes.push(mesh);
   };
@@ -342,25 +355,47 @@ function build(cfg) {
     };
     // Streifen k nutzt nur die Fahrbahn der Textur ohne deren Ränder, sonst liefe ein Randstreifen quer durch die Fläche
     const w = surf.edge ? clamp(surf.edgeWidth, FADE, full * 0.3) : 0, lo = Math.max(w, full * 0.04), hi = full - lo, step = (hi - lo) * 0.75, lap = (hi - lo) * 0.25;
-    const count = Math.max(1, Math.ceil((deep - hi) / step) + 1);
+    const paved = !surf.dirt, count = paved ? 1 : Math.max(1, Math.ceil((deep - hi) / step) + 1), [v0, v1] = window_(surf, full - 2 * w);
     const across = d => { // vom Rand nach innen, auf derselben Seite wie beim Band
       const at = c.side > 0 ? d : full - d;
-      const [r0, r1] = surf.road;
-      if (!surf.edge) return r0 + (r1 - r0) * at / full;
-      return lerp(r0, r1, (at - w) / (full - 2 * w));
+      return clamp(lerp(v0, v1, (at - w) / (full - 2 * w)), ...surf.road);
     };
     // Zum Ende hin schmaler werden statt stumpf aufzuhören
     const taper = cfg.blend + cfg.mouthStart;
-    const strip = (cols, k, fadeIn) => mesh.rows(pts.map((p, i) => cols.map(([d, v]) => {
+    // Ausklang entlang des Rands der anderen Straße, gilt für jeden Streifen
+    const cover = (q, i) => {
+      const a = edge(q) * beyond(q) * alpha(q, taper * smooth((along[i] - tail + 3) / (whole - tail + 3)));
+      return along[i] > tail + 1 ? a * (1 - smooth((along[i] - tail - 1) / (whole - tail - 1))) : a;
+    };
+    // Asphalt: neben dem Band der Einmündung weitere gerade Bahnen in ihrer Richtung, jede im Maßstab der Textur.
+    // `spots`: dieselben Bahnen fleckig in Richtung der anderen Straße, damit große Flächen nicht gestreift wirken
+    const m = Math.max(3, Math.ceil(deep / 0.6)), points = pts.map((p, i) => Array.from({ length: m + 1 }, (_, j) => { const q = add(p, nrm[i], deep * j / m); return { q, a: cover(q, i) }; }));
+    const lanes = spots => {
+      const [r0, r1] = surf.road, W = (r1 - r0) * surf.repeat * 0.92, soft = Math.min(1.6, W * 0.22), pitch = W - 2 * soft, limit = 0.75 - 0.5 * cfg.patches;
+      const [ref, sign] = spots ? [t, c.other] : [r, c.side], grid = points.map((row, i) => row.map(g => {
+        const at = ref.path.project(g.q), ramp = spots ? 1 : smooth(along[i] / 6), out = sign * at.lat - (spots ? t.half(at.s) - 3 : half - w * ramp);
+        const spot = spots ? smooth((blotch(g.q, cfg.patchSize, 71) - limit + 0.2) / 0.4) * smooth((sign * at.lat - t.half(at.s) + 1) / 2) * smooth((c.side * r.path.project(g.q).lat - half + 1.5) / 2) : 1;
+        return { q: g.q, s: at.s, out, ramp, a: g.a * spot };
+      }));
+      const far = Math.max(...grid.flat().map(g => g.a > 0 ? g.out : -9));
+      for (let k = 0; k * pitch < far + soft; k++) mesh.rows(grid.map(row => row.map(g => {
+        const x = g.out - k * pitch, lead = k ? soft : Math.max(0.05, soft * g.ramp);
+        const a = g.a * smooth((x + lead) / lead) * (1 - smooth((x - pitch) / soft));
+        return [g.q, uvOf(surf, g.s + (k + 1) * surf.repeat * 0.43 + (sign > 0 ? 0 : surf.repeat * 0.2), r0 + (r1 - r0) * clamp(0.04 + 0.92 * (x + soft) / W, 0, 1)), a];
+      })));
+    };
+    const band = Math.min(deep, Math.max(cfg.rimDepth, w));
+    const strip = (cols, k, fadeIn) => mesh.rows(pts.map((p, i) => cols.map(([d, v, m = 1]) => {
       const q = add(p, nrm[i], d), u = c.s - along[i] + k * surf.repeat * 0.43;
-      let a = edge(q) * own(q) * beyond(q) * alpha(q, taper * smooth((along[i] - tail + 3) / (whole - tail + 3)));
-      if (along[i] > tail + 1) a *= 1 - smooth((along[i] - tail - 1) / (whole - tail - 1));
+      let a = m * cover(q, i) * own(q);
+      if (paved) a *= 1 - smooth((d + wob(q, 61) * 0.6 - band * 0.25) / (band * 0.75));
       if (fadeIn != null) a *= smooth((d - fadeIn) / lap);
       return [q, uvOf(surf, u, v), a];
     })));
     const columns = (a, b, k) => { const m = Math.max(2, Math.ceil((b - a) / 0.6)); return Array.from({ length: m + 1 }, (_, j) => { const d = lerp(a, b, j / m); return [d, across(d - k * step)]; }); };
-    if (surf.edge) { const [e0, e1] = surf.edge; strip([[0, e0], [FADE, lerp(e0, e1, FADE / w)], [w, e1]], 0); strip(columns(w, Math.min(deep, hi), 0), 0); }
-    else strip([[0, across(0)], ...columns(FADE, Math.min(deep, hi), 0)], 0);
+    if (paved) { lanes(false); if (cfg.patches > 0) lanes(true); }
+    strip([[0, across(0)], ...columns(FADE, paved ? band : Math.min(deep, hi), 0)], 0);
+    if (surf.edge) { const [e0, e1] = surf.edge; strip([[0, e0], [FADE, lerp(e0, e1, FADE / w)], [w * 0.55, lerp(e0, e1, 0.55)], [w, e1, 0]], 0); }
     for (let k = 1; k < count; k++) strip(columns(k * step + lo, Math.min(deep, k * step + hi), k), k, k * step + lo);
     meshes.push(mesh);
   };
@@ -394,7 +429,7 @@ function build(cfg) {
 function markings(cfg, lay) {
   const tri = [], quad = (a, b, c, d) => tri.push(a, b, c, a, c, d);
   if (!cfg.lines) return tri;
-  const { main, branch, corners, rims } = lay, M = main.path;
+  const { main, branch, corners } = lay, M = main.path;
   const band = (pts, w) => { for (let i = 0; i + 1 < pts.length; i++) {
     const at = k => { const d = norm(sub(pts[Math.min(k + 1, pts.length - 1)], pts[Math.max(k - 1, 0)])); return [add(pts[k], left(d), w / 2), add(pts[k], left(d), -w / 2)]; };
     const [a, b] = at(i), [c, d] = at(i + 1); quad(a, b, d, c); } };
@@ -403,21 +438,33 @@ function markings(cfg, lay) {
     if (!dash) return seg(a, b);
     for (let s = a; s + dash[0] <= b + 0.01; s += dash[0] + dash[1]) seg(s, s + dash[0]);
   };
-  const W = cfg.lineWidth, dash = [cfg.dash, cfg.gap], inset = 0.25;
-  const arm = r => r.a;
-  // Randlinien
-  const hasEdge = r => r.lines === "rand";
+  // Maße nach RMS-1: Leitlinie 1:2, Warnlinie 2:1, unterbrochene Fahrbahnbegrenzung als Breitstrich 1:1
+  const W = cfg.lineWidth, dash = [cfg.dash, cfg.gap], warn = [cfg.dash, cfg.dash / 2], inset = 0.25, broad = Math.max(0.25, W * 2);
+  const arm = r => r.a, hasEdge = r => r.lines === "rand";
   const inner = (pts, side) => pts.map((p, i) => { const d = norm(sub(pts[Math.min(i + 1, pts.length - 1)], pts[Math.max(i - 1, 0)])); return add(p, left(d), side * inset); });
+  // Wo Erde auf der Straße liegt, ist keine Markierung zu sehen
+  const dirty = r => r.a && SURFACES[r.surface].dirt && !(r.apron > 0 && r.surface !== main.surface), hidden = [];
+  for (const r of branch) if (dirty(r) && r.corner[1] && r.corner[-1]) hidden.push({ r: main, side: r.side, a: r.corner[-r.plus].st - 0.8, b: r.corner[r.plus].st + 0.8 });
+  for (const c of corners) if (!c.t.main && dirty(c.r)) hidden.push({ r: c.t, side: c.other, a: -9, b: c.st + 0.8 });
+  const visible = (r, side, a, b) => {
+    let parts = [[a, b]];
+    for (const h of hidden) if (h.r === r && h.side === side) for (const o of r.ring ? [-M.len, 0, M.len] : [0]) parts = parts.flatMap(([x, y]) => [[x, Math.min(y, h.a + o)], [Math.max(x, h.b + o), y]]).filter(([x, y]) => y - x > 0.3);
+    return parts;
+  };
   for (const c of corners) if (hasEdge(c.r) && hasEdge(c.t)) band(inner(c.pts, c.side), W);
-  for (const r of rims) {
-    const c = corners.find(x => x.pts === r); if (c) continue;
-    const m = r[r.length >> 1], owner = [main, ...branch].map(x => { const { s, lat } = x.path.project(m); return { x, e: s < -0.1 || s > x.path.len + 0.1 ? 9 : Math.abs(Math.abs(lat) - x.half(s)), lat }; }).sort((a, b) => a.e - b.e)[0];
-    if (hasEdge(owner.x)) { const first = owner.x.path.project(r[0]).s, last = owner.x.path.project(r[r.length - 1]).s; const dir = owner.x.path.closed ? 1 : Math.sign(last - first); band(inner(r, -Math.sign(owner.lat) * dir), W); }
+  for (const e of lay.edges) if (hasEdge(e.r)) for (const [a, b] of visible(e.r, e.side, e.a, e.b)) along(e.r, a, b, s => e.side * (e.r.half(s) - inset), W);
+  // Unterbrochener Breitstrich über Einmündungen, innen bündig mit der Randlinie. Beginnt erst, wo die Rundung ihn freigibt
+  if (hasEdge(main) && cfg.guide) for (const side of [1, -1]) for (let [a, b] of lay.gaps[side]) {
+    if (b < a) b += M.len;
+    const room = s => { const c = corners.find(c => c.t.main && c.other === side && Math.abs(((c.st - s) % M.len + M.len * 1.5) % M.len - M.len / 2) < 0.1); return c && hasEdge(c.r) ? Math.sqrt(1.4 * c.R) : 0.75; };
+    const x0 = a + room(a), x1 = b - room(b), n = Math.max(1, Math.round((x1 - x0 + 1.5) / 3)), l = (x1 - x0) / (2 * n - 1);
+    for (let k = 0; k < n; k++) for (const [x, y] of visible(main, side, x0 + 2 * k * l, x0 + (2 * k + 1) * l)) if (y - x > l * 0.6) along(main, x, y, s => side * (main.half(s) - inset - W / 2 + broad / 2), broad);
   }
-  // Leitlinie über Einmündungen
-  if (hasEdge(main)) for (const side of [1, -1]) for (const [a, b] of lay.gaps[side]) if (cfg.guide) along(main, a, b < a ? b + M.len : b, s => side * (main.half(s) - inset), W, [1.5, 1.5]);
   // Mitte der Hauptstraße
-  const zebra = (r, s0, out) => { const h = r.half(s0), n = Math.max(2, Math.round((2 * h - 0.6) / 1)); for (let k = 0; k < n; k++) { const l = -h + 0.3 + (k + 0.25) * (2 * h - 0.6) / n; along(r, Math.min(s0, s0 + out * 3), Math.max(s0, s0 + out * 3), l + 0.25, 0.5); } };
+  const zebra = (r, s0, out) => { // Striche und Lücken je 0,50 m
+    const h = r.half(s0), n = Math.max(2, Math.floor(2 * h - 0.3));
+    for (let k = 0; k < n; k++) along(r, Math.min(s0, s0 + out * 3), Math.max(s0, s0 + out * 3), k - (n - 1) / 2, 0.5);
+  };
   const reach = Math.max(4, ...corners.filter(c => c.t.main).map(c => Math.abs(c.st - lay.centre)));
   if (!main.ring) {
     const zs = main.ends.map((a, k) => a.zebra ? [lay.centre + (k ? 1 : -1) * (reach + 1.5), k ? 1 : -1] : null);
@@ -430,20 +477,28 @@ function markings(cfg, lay) {
     }
   }
   for (const r of branch) {
-    const a = arm(r), h = r.half(0);
-    // Ab hier liegt die ganze Breite der Einmündung außerhalb der Hauptstraße
-    let s = 0;
-    const clear = x => [-1, -0.5, 0, 0.5, 1].every(k => { const q = r.path.side(x, k * h); const m = M.project(q); return r.side * m.lat > main.half(m.s) + 0.3; }) && branch.every(t => t.id >= r.id || (() => { const p = t.path.project(r.path.at(x).p); return p.s < 0 || Math.abs(p.lat) > t.half(p.s) + h * 0.6; })());
-    while (s < r.path.len - 5 && !clear(s)) s += 0.25;
-    const corner = Math.max(s, ...corners.filter(c => c.r === r || c.t === r).map(c => c.r === r ? c.s : c.st));
-    let from = s;
-    if (a.zebra) { zebra(r, corner + 0.8, 1); from = corner + 4.6; }
-    const stop = a.zebra ? corner + 4.4 : s;
-    // Eigene Spur ist die rechte zur Kreuzung hin: links von der Achse nach außen
-    const full = a.oneLane ? [-1, 1] : cfg.leftHand ? [-1, 0] : [0, 1], hh = r.half(stop) - 0.2;
-    if (a.control === "halt") along(r, stop, stop + 0.5, (full[0] + full[1]) / 2 * hh, (full[1] - full[0]) * hh);
-    if (a.control === "warte") for (let x = full[0] * hh + 0.15; x + 0.5 < full[1] * hh; x += 0.75) along(r, stop, stop + 0.5, x + 0.25, 0.5);
-    if (r.lines !== "keine") along(r, (a.control === "keine" && !a.zebra ? from : stop) + 1, r.path.len, 0, W, dash);
+    const a = arm(r), h = r.half(0), own = a.oneLane ? [-1, 1] : cfg.leftHand ? [-1, 0] : [0, 1];
+    // Abstand von der Hauptstraße und von stärkeren Einmündungen, geprüft an den genannten Stellen quer
+    const free = (at, gap) => {
+      const ok = x => at.every(k => {
+        const q = r.path.side(x, k * h), m = M.project(q);
+        return r.side * m.lat > main.half(m.s) + gap && branch.every(t => { if (t.id >= r.id) return true; const p = t.path.project(q); return p.s < 0 || Math.abs(p.lat) > t.half(p.s) + gap * 0.3; });
+      });
+      let s = 0; while (s < r.path.len - 5 && !ok(s)) s += 0.25; return s;
+    };
+    const corner = Math.max(free([-1, 0, 1], 0.3), ...corners.filter(c => c.r === r || c.t === r).map(c => c.r === r ? c.s : c.st));
+    // Eine Wartelinie braucht es nur, wenn der Rand der Hauptstraße nicht schon unterbrochen markiert ist (RMS-1 4.7.1)
+    const control = a.control === "auto" ? (hasEdge(main) && cfg.guide || dirty(r) ? "keine" : "warte") : a.control;
+    let stop = free(own.map(k => k * 0.9).concat(0), 1), axis = free([0], 1.2);
+    if (a.zebra) { zebra(r, corner + 0.5, 1); stop = axis = corner + 4.5; }
+    const wide = r.half(stop) - (hasEdge(r) ? inset + W : 0.15), lo = own[0] ? -wide : W, hi = own[1] ? wide : -W;
+    if (control === "halt") along(r, stop, stop + 0.5, (lo + hi) / 2, hi - lo);
+    if (control === "warte") { const n = Math.max(1, Math.floor((hi - lo + 0.25) / 0.75)), x0 = (lo + hi) / 2 - (n * 0.75 - 0.25) / 2; for (let k = 0; k < n; k++) along(r, stop, stop + 0.5, x0 + 0.25 + k * 0.75, 0.5); }
+    if (r.lines === "keine" || a.oneLane) continue;
+    // Vor dem Knoten Warnlinie, davor Leitlinie. Vom Knoten aus gezählt, damit der erste Strich dort sitzt
+    const from = control === "keine" ? axis : Math.min(stop, axis), n = 3, end = from + n * (warn[0] + warn[1]);
+    along(r, from, end, 0, W, warn);
+    along(r, end + cfg.gap - warn[1], r.path.len, 0, W, dash);
   }
   return tri;
 }
@@ -456,7 +511,7 @@ function buildOld(cfg) {
   const straight = (r, a, b) => {
     const mesh = new Mesh(r.main && a >= lay.centre && r.second != null ? r.second : r.surface, "Straße"), st = [];
     for (let s = a; s < b; s += 1.5) st.push(s); st.push(b);
-    const surf = SURFACES[mesh.surface], bands = st.map(s => crossBands(surf, r.half(s), 10));
+    const surf = SURFACES[mesh.surface], bands = st.map(s => crossBands(surf, r.half(s), 10, true));
     for (let b = 0; b < bands[0].length; b++) mesh.rows(st.map((s, i) => bands[i][b].map(([x, v]) => { const q = r.path.side(s, r.half(s) - x); return [q, uvOf(surf, s, v), clamp(dist(q) / FADE, 0, 1)]; })));
     out.push(mesh);
   };

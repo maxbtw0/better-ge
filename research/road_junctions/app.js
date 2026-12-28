@@ -1,9 +1,9 @@
 // Oberfläche und Zeichnen der Kreuzungsdemo. Das Verfahren selbst steht in core.js.
 "use strict";
 const $ = s => document.querySelector(s);
-const newArm = (angle, o = {}) => ({ angle, width: 7.5, surface: 0, bend: 0, offset: 0, radius: 0, flare: 0, apron: 0, lines: "rand", control: "warte", zebra: false, oneLane: false, ...o });
+const newArm = (angle, o = {}) => ({ angle, width: 7.5, surface: 0, bend: 0, offset: 0, radius: 0, flare: 0, apron: 0, lines: "rand", control: "auto", zebra: false, oneLane: false, ...o });
 const BASE = { kind: "cross", main: [0, 1], mainRadius: 25, radius: 8, length: 70, ringRadius: 16, ringWidth: 7, ringSurface: 0, ringLines: "rand",
-  blend: 2.2, mouthStart: 0.5, wobble: 0.5, patches: 0.5, patchSize: 7, lines: true, guide: true, lineWidth: 0.15, dash: 4, gap: 8, leftHand: false };
+  blend: 2.2, mouthStart: 0.5, wobble: 0.5, patches: 0.5, patchSize: 7, rimDepth: 2.8, lines: true, guide: true, lineWidth: 0.12, dash: 4, gap: 8, leftHand: false };
 const DIRT = { width: 3.5, surface: 2, lines: "keine", control: "keine", oneLane: true }, LIGHT = { width: 6, surface: 1, lines: "mitte" };
 const PRESETS = {
   "T-Kreuzung": { arms: [newArm(180), newArm(0), newArm(270)] },
@@ -56,14 +56,14 @@ function ui() {
       slider("Biegung", a, "bend", -120, 120, 1, "°"), slider("Aufweitung", a, "flare", 0, 8, 0.25, " m", "Zusätzliche Breite vor der Kreuzung, z. B. für Abbiegestreifen"),
       ...(isMain(i) ? [] : [...(ring ? [] : [slider("Versatz", a, "offset", -30, 30, 0.5, " m", "Verschiebt die Einmündung entlang der Hauptstraße")]), slider("Eigener Eckradius", a, "radius", 0, 30, 0.5, " m"),
         slider("Anschluss", a, "apron", 0, 20, 0.5, " m", "So weit reicht der Belag der Hauptstraße in die Einmündung (nur bei verschiedenen Belägen)"),
-        select("Regelung", a, "control", [["keine", "Keine"], ["warte", "Wartelinie"], ["halt", "Haltelinie"]])]),
+        select("Regelung", a, "control", [["auto", "Automatisch"], ["keine", "Keine"], ["warte", "Wartelinie"], ["halt", "Haltelinie"]])]),
       select("Linien", a, "lines", [["keine", "Keine"], ["mitte", "Nur Mitte"], ["rand", "Mitte und Rand"]]),
       check("Zebrastreifen", a, "zebra"), ...(isMain(i) ? [] : [check("Einspurig", a, "oneLane")]))),
       cfg.arms.length < 8 ? button("Zufahrt hinzufügen", () => { const t = cfg.arms.map(a => a.angle).sort((a, b) => a - b); let best = 0, at = 0; t.forEach((x, k) => { const g = ((t[(k + 1) % t.length] - x) + 360) % 360 || 360; if (g > best) { best = g; at = (x + g / 2) % 360; } }); cfg.arms.push(newArm(Math.round(at), LIGHT)); change(); ui(); }) : ""),
     group("Übergänge",
       slider("Überblendung", cfg, "blend", 0.2, 8, 0.1, " m"), slider("Beginn im Rand", cfg, "mouthStart", 0, 3, 0.1, " m", "So weit deckt die Einmündung die Hauptstraße voll ab"),
-      slider("Unregelmäßigkeit", cfg, "wobble", 0, 2, 0.05, " m"), slider("Flicken", cfg, "patches", 0, 1, 0.05, "", "Anteil der Fläche mit versetzter Textur, gegen Wiederholung"), slider("Fleckengröße", cfg, "patchSize", 2, 20, 0.5, " m")),
-    group("Linien", check("Linien anzeigen", cfg, "lines"), check("Leitlinie über Einmündungen", cfg, "guide"), check("Linksverkehr", cfg, "leftHand"), slider("Linienbreite", cfg, "lineWidth", 0.08, 0.4, 0.01, " m"), slider("Strich", cfg, "dash", 1, 12, 0.5, " m"), slider("Lücke", cfg, "gap", 1, 16, 0.5, " m")),
+      slider("Unregelmäßigkeit", cfg, "wobble", 0, 2, 0.05, " m"), slider("Flicken", cfg, "patches", 0, 1, 0.05, "", "Anteil der Fläche mit versetzter Textur, gegen Wiederholung"), slider("Randstreifen", cfg, "rimDepth", 0.5, 8, 0.1, " m", "So breit folgt Asphalt in Rundungen dem Fahrbahnrand"), slider("Fleckengröße", cfg, "patchSize", 2, 20, 0.5, " m")),
+    group("Linien", check("Linien anzeigen", cfg, "lines"), EL("div", { className: "row" }, button("Außerorts", () => { cfg.dash = 4; cfg.gap = 8; change(); ui(); }, cfg.dash === 4 && cfg.gap === 8), button("Innerorts", () => { cfg.dash = 3; cfg.gap = 6; change(); ui(); }, cfg.dash === 3 && cfg.gap === 6)), check("Unterbrochene Randlinie über Einmündungen", cfg, "guide"), check("Linksverkehr", cfg, "leftHand"), slider("Linienbreite", cfg, "lineWidth", 0.08, 0.4, 0.01, " m"), slider("Strich", cfg, "dash", 1, 12, 0.5, " m"), slider("Lücke", cfg, "gap", 1, 16, 0.5, " m")),
     group("Einstellungen", EL("div", { className: "row" }, button("Kopieren", async e => { await navigator.clipboard.writeText(JSON.stringify(cfg)); e.target.textContent = "Kopiert"; }), button("Einfügen", () => { const t = prompt("Einstellungen (JSON) einfügen:"); if (!t) return; try { const c = JSON.parse(t); if (!Array.isArray(c.arms) || c.arms.length < 1) throw 0; c.arms = c.arms.map(a => newArm(0, a)); load(c); change(); ui(); } catch { alert("Das sind keine gültigen Einstellungen."); } }))));
   const modes = [["split", "Vergleich"], ["neu", "Neu"], ["alt", "Bisher"]], shows = [["bild", "Bild"], ["lagen", "Lagen"], ["netz", "Netz"], ["uv", "UV"]];
   $("#top").replaceChildren(...modes.map(([k, t]) => button(t, () => { mode = k; ui(); change(); }, mode === k)), EL("span", { style: "width:12px" }), ...shows.map(([k, t]) => button(t, () => { show = k; ui(); draw(); }, show === k)), button("Ansicht zurücksetzen", () => { view = { x: 0, y: 0, zoom: 12 }; draw(); }));
@@ -128,7 +128,7 @@ function rebuild() {
     scene = upload(built); old = mode === "neu" ? null : upload(buildOld(cfg));
     scene.info = `${scene.meshes.length} Lagen · ${(scene.meshes.reduce((n, m) => n + m.n, 0) / 3).toLocaleString("de")} Dreiecke · ${ms.toFixed(0)} ms`;
   } catch (e) { console.error(e); error = "Diese Kombination ließ sich nicht bauen: " + e.message; }
-  try { localStorage.setItem("kreuzung", JSON.stringify(cfg)); } catch { /* privates Fenster */ }
+  try { localStorage.setItem("kreuzung2", JSON.stringify(cfg)); } catch { /* privates Fenster */ }
 }
 const attr = (i, n, stride, off) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, gl.FLOAT, false, stride, off); };
 const useSurface = s => { gl.bindTexture(gl.TEXTURE_2D, tex[SURFACES[s].tex]); gl.uniform4f(U.band, SURFACES[s].road[0], SURFACES[s].road[1], 0, 0); gl.uniform1f(U.rep, SURFACES[s].repeat); };
@@ -182,6 +182,6 @@ new ResizeObserver(draw).observe(canvas);
 (async () => {
   if (typeof TEXTURES === "undefined") { $("#info").textContent = "textures.js fehlt: erst „py -3.12 research/road_junctions/textures.py“ ausführen."; return; }
   await Promise.all(Object.keys(TEXTURES).map(texture));
-  let saved = null; try { saved = JSON.parse(localStorage.getItem("kreuzung")); } catch { /* egal */ }
+  let saved = null; try { saved = JSON.parse(localStorage.getItem("kreuzung2")); } catch { /* egal */ }
   load(saved?.arms ? saved : PRESETS["T-Kreuzung"]); ui(); change();
 })();
