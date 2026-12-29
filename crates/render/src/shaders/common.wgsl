@@ -294,8 +294,8 @@ fn env_day() -> f32 {
 // Streulicht der Umgebung für eine Fläche mit Normale `n`.
 fn sky_ambient(n: vec3<f32>) -> vec3<f32> {
     var indirect = textureSampleLevel(env_map, env_smp, n, f32(textureNumLevels(env_map)) - 1.0).rgb;
-    // T15: Mehr Himmelslicht auf nach oben weisenden Flächen in Objektszenen.
-    if (local_lights.count.w != 0u && cam.view_pos.w < 0.5) {
+    // T15, T16 mapUS: Mehr Himmelslicht auf nach oben weisenden Flächen. Die Umgebungsvorschau einer Karte hat eigene Bilder.
+    if (local_lights.count.w != 0u && (cam.view_pos.w < 0.5 || !env_on())) {
         indirect = indirect*0.93 + vec3f(0.114,0.112,0.099)*max(n.y,0.0);
     }
     return indirect * env_day();

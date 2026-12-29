@@ -57,7 +57,7 @@ base.gsl (unsere) ─────┘                              │
 | **Auswahl** | Jedes Material mit Shader-XML geht durch den Übersetzer. Eigene Renderpfade (Terrain, Foliage, Ozean, Baum-Impostor) behalten Vorrang, bis die Übersetzung im Bildvergleich besser ist. |
 
 ### Reihenfolge der Einfügepunkte
-Der Engine-Code ist nicht offen. Drei Quellen grenzen den Ablauf ein:
+Der Ablauf folgt dem beobachteten Verhalten der Engine 10.0.14 (docs/format/shaders.md, „Ablauf des Basisshaders“). Weitere Belege:
 
 1. Datenfluss: Schreibt ein Shader `globals.x` in einem Einfügepunkt und liest es in einem anderen, muss der erste
    vorher laufen. Der Test `base_shader_order_matches_data_flow` prüft `base.gsl` dagegen (23 Abhängigkeiten).
@@ -93,8 +93,8 @@ Partikel. Sie brauchen Daten oder Geometrie, die die Engine zur Laufzeit erzeugt
 Grenzen je Programm: 48 Parameter-Plätze (nur gelesene Parameter zählen), 16 Custom-Maps und 16 Interpolatoren. Für das
 Basegame reicht das; darüber meldet der Übersetzer den Grund. Ein Puffer variabler Länge war dafür nicht nötig.
 
-Annahmen aus Etappe 1, die der GE-Vergleich klären muss **[H]**: Parallax in einem Schritt mit der Bump-Tiefe als Stärke,
-Wirkung der Nässe, Projektionen der Detailnormalen.
+Parallax, Nässe und die Projektionen der Detailnormalen folgen seit 29.12.2026 der Engine. Offen: Brechung des
+Hintergrunds, eigener Nebel (`skyShader`) und die Terrain-Abfragen der Terrain-VT-Varianten im `buildingShader`.
 
 ## Prüfung
 „Übersetzt“ heißt noch nicht „richtig“. Deshalb vier Stufen:

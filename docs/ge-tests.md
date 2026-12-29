@@ -378,7 +378,9 @@ auf einem freien Bodenstreifen vor der Kugel (fünf Zeilen gemittelt, Schritt vi
 Pixel). Alle fünf Verläufe sind dort ruhiger als im GE. Für highBeam steigt die
 RGB-Abweichung dabei leicht. Der Test bewertet weder die ganze Szene noch Bewegung.
 
-Auf mapUS bleiben dunklere Gebäudeschatten und abweichende Vegetation sichtbar.
+Auf mapUS war der Boden im Schatten bis 29.12.2026 zu dunkel und bläulich. Die an T15 gemessene Aufhellung nach oben
+weisender Flächen gilt seitdem auch auf Karten: Schattenkante GE 52/51/47, vorher 37/36/30, jetzt 51/47/39; ganzes Bild
+17,45 → 16,19. Offen sind die etwas zu dunkle Durchfahrt und abweichende Vegetation.
 Für die Varianten `customParallax_terrainSampleVT` und `terrainSampleVT` des
 `buildingShader.xml` meldet das Ladeprotokoll die Standardvorschau wegen fehlendem
 `getTerrainWorldspaceNormal`. Welchen Anteil das an der Bildabweichung hat, ist offen.
