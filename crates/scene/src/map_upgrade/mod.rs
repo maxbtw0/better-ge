@@ -78,8 +78,11 @@ impl Source {
     /// File of an i3d or of a map configuration on disk.
     fn resolve(&self, base: &Path, name: &str) -> PathBuf {
         match name.strip_prefix("$data/") {
-            Some(rel) if self.paths.data_dir.join(rel).is_file() => self.paths.data_dir.join(rel),
-            Some(rel) => self.old.join(rel),
+            Some(rel) => {
+                let new = self.paths.data_dir.join(rel);
+                // Textures are named `.png` and stored as `.dds`.
+                if new.is_file() || new.with_extension("dds").is_file() { new } else { self.old.join(rel) }
+            }
             None => base.join(name),
         }
     }

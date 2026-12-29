@@ -79,3 +79,18 @@ fn growth_and_crop_data_move_into_the_foliage_xml() {
     }
     assert!(!text.contains("cellSize") && !text.contains(r#"startState="cut""#), "{text}");
 }
+
+#[test]
+fn textures_stored_as_dds_come_from_fs25() {
+    let dir = std::env::temp_dir().join(format!("better_ge_map_upgrade_{}", std::process::id()));
+    for file in ["new/a.dds", "old/a.png", "old/b.png"] {
+        let file = dir.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "").unwrap();
+    }
+    let paths = PathConfig::with_data_dir(dir.join("new"));
+    let source = Source { root: dir.clone(), scene: "map.i3d".into(), configs: vec![], paths, old: dir.join("old") };
+    assert_eq!(source.resolve(&dir, "$data/a.png"), dir.join("new/a.png"));
+    assert_eq!(source.resolve(&dir, "$data/b.png"), dir.join("old/b.png"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

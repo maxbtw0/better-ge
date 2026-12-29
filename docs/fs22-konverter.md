@@ -17,6 +17,33 @@ Entscheidung. Katalog, Vergleich und Materialoption stehen unter **Erweitert**.
   Enter übernimmt sie. **Rest automatisch** beendet die Fragen.
 - **Abbrechen** schreibt keinen Mod.
 
+### Abhängigkeiten
+
+Braucht ein Mod andere Mods (`<dependencies>` in der modDesc oder Pfade mit `$moddir$`), nennt die Startseite sie als
+Warnung. FS22-Mods laufen nicht im FS25, deren Teile fehlen also nach der Konvertierung. Der Konverter entfernt die
+Einträge aus der modDesc, weil das Spiel den Mod sonst nicht lädt.
+
+### Maps
+
+Maps durchlaufen zusätzlich `scene::map_upgrade`: Höhenmodell in doppelter Auflösung, Bodentexturen, Pflanzen,
+Feldboden, Felder, Kollisionen und Map-Konfiguration. Die Einzelheiten stehen in
+[format/map-fs22.md](format/map-fs22.md).
+
+Vor dem Schreiben zeigt der Konverter die **Zuordnung** zum Absegnen, auch bei „Automatisch entscheiden“. Je Zeile
+stehen Name, Flächenanteil und Vorschlag. Gelb markiert ist, was kein eindeutiges Gegenstück hat. „Texturen aus“ wählt
+die Basegame-Map, deren Texturen und Pflanzen bevorzugt werden.
+
+- Texturen aus `$data` bekommen ihr FS25-Gegenstück, eigene Texturen der Map bleiben.
+- Eine Pflanze wird nur ersetzt, wenn alle auf der Map benutzten Wachstumszustände ein Gegenstück haben. Sonst bleibt
+  das FS22-Original samt Fruchtdaten.
+- Gebäude und Fahrzeuge aus fehlenden Mods, DLCs oder dem FS22 fallen aus den Startdateien der Map. Der Bericht nennt sie.
+- Kann ein Gebäude nicht konvertiert werden, bleibt es wie im FS22 und steht als Fehler im Bericht. Die Map entsteht
+  trotzdem.
+- Wetter, Tiere, Klang, NPCs, Ballen und Effekte kommen aus der Basegame-Map.
+
+Mod im Test konvertieren: `BETTER_GE_FS22_MAP=<entpackter Mod> BETTER_GE_OUT=<neuer Ordner> cargo test -p app
+converts_one_mod -- --ignored`.
+
 ### Eigene Lua-Skripte
 
 FS22-Skripte werden nicht konvertiert. Der Konverter nimmt sie standardmäßig aus
