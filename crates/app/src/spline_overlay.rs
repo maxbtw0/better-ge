@@ -3,6 +3,7 @@
 //! **rot** = Edit Point (liegt auf der Kurve), **blau** = Control Vertex (Eckpunkt des Kontrollpolygons).
 //!
 //! Ziehen bewegt den Punkt in der Waagerechten durch seine Startposition, mit Shift nur in der Höhe (Y).
+//! Der angeklickte Punkt bleibt für G und das Verschiebe-Gizmo ausgewählt.
 //! Ein Ziehvorgang ist ein Undo-Schritt; Esc oder Rechtsklick bricht ab.
 
 use std::collections::{HashMap, HashSet};
@@ -18,6 +19,8 @@ use crate::keybinds::{Command, Keybinds};
 use crate::panels::OpenMap;
 use crate::picking::Ray;
 use crate::road_overlay::{PointStep, RoadViewState};
+
+mod edit;
 
 /// Fangradius der Punkte in Bildschirmpunkten.
 pub const PICK_PX: f32 = 8.0;
@@ -46,6 +49,71 @@ pub struct PointHandle {
     pub node: NodeId,
     pub index: usize,
     pub kind: PointKind,
+}
+
+impl PointHandle {
+    fn local_position(self, s: &shapes::Spline) -> Option<Vec3> {
+        let cv = Vec3::from(*s.points.get(self.index)?);
+        match self.kind {
+            PointKind::Control => Some(cv),
+            PointKind::Edit => Some(Curve::of(s, |p| p).knot_point(self.index)),
+        }
+    }
+
+    /// Die lokalen Achsen der Spline behalten, den Ursprung auf den Punkt legen.
+    pub fn pivot(self, map: &MapDocument) -> Option<Mat4> {
+        let mut world = map.world_matrix(self.node)?;
+        world.w_axis = world.transform_point3(self.local_position(map.spline(self.node)?)?).extend(1.0);
+        Some(world)
+    }
+}
+
+/// G und Gizmo liefern absolute Welt-Deltas. Jede Vorschau beginnt bei denselben CVs,
+/// damit auch nach vielen Achsenwechseln keine Rundungsfehler auflaufen.
+#[derive(Clone, Debug)]
+pub struct PointMove {
+    pub handle: PointHandle,
+    pub extrusion: Option<Extrusion>,
+    start: Vec3,
+    world_inv: Mat4,
+    cvs: Vec<Vec3>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Extrusion {
+    pub previous: Option<PointHandle>,
+}
+
+impl PointMove {
+    pub fn new(map: &MapDocument, handle: PointHandle) -> Option<Self> {
+        let s = map.spline(handle.node)?;
+        let world_inv = map.world_matrix(handle.node)?.inverse();
+        if !world_inv.is_finite() {
+            return None;
+        }
+        Some(Self {
+            handle,
+            extrusion: None,
+            start: handle.local_position(s)?,
+            world_inv,
+            cvs: s.points.iter().copied().map(Vec3::from).collect(),
+        })
+    }
+
+    pub fn update(&self, map: &mut MapDocument, roads: &mut RoadViewState, delta: Vec3) -> Result<(), scene::SceneError> {
+        if delta == Vec3::ZERO && self.extrusion.is_none() {
+            // Ein G ohne Bewegung oder die Rückkehr zum Ursprung erzeugt keinen Undo-Schritt.
+            if map.spline(self.handle.node).is_some_and(|s| s.points.iter().copied().map(Vec3::from).ne(self.cvs.iter().copied())) {
+                map.cancel_transaction();
+                map.begin_transaction(t!("Move spline point"));
+            }
+            return Ok(());
+        }
+        let target = self.start + self.world_inv.transform_vector3(delta);
+        set_point(map, self.handle, &self.cvs, target)?;
+        roads.point_step(map, self.handle, PointStep::Moved);
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -88,6 +156,7 @@ impl PointOptions {
 #[derive(Default)]
 pub struct SplineViewState {
     pub hover: Option<PointHandle>,
+    pub selected: Option<PointHandle>,
     /// Sichtbarkeit und Auswählbarkeit der Punkte (vom Ansicht-Menü gesetzt).
     pub points: PointOptions,
     pub drag: Option<PointDrag>,
@@ -139,7 +208,7 @@ impl SplineView {
 
     /// CV `i` fällt mit seinem EP zusammen (offene Enden, lineare Splines) → nur der rote Punkt.
     pub fn cv_is_ep(&self, i: usize) -> bool {
-        self.kind == SplineKind::Linear || self.cvs.len() < 3 || (!self.closed && (i == 0 || i + 1 == self.cvs.len()))
+        cv_is_ep(self.kind, self.closed, self.cvs.len(), i)
     }
 
     pub fn point(&self, h: PointHandle) -> Vec3 {
@@ -148,6 +217,10 @@ impl SplineView {
             PointKind::Control => self.cvs[h.index],
         }
     }
+}
+
+fn cv_is_ep(kind: SplineKind, closed: bool, len: usize, i: usize) -> bool {
+    kind == SplineKind::Linear || len < 3 || (!closed && (i == 0 || i + 1 == len))
 }
 
 /// Ausgewählte Spline-Nodes (Primärauswahl zuletzt).
@@ -209,6 +282,15 @@ impl PointDrag {
 }
 
 impl SplineViewState {
+    pub fn validate_selection(&mut self, map: &MapDocument) {
+        self.selected = self.selected.filter(|h| {
+            map.selection.primary() == Some(h.node) && self.points.pickable(h.kind)
+                && map.spline(h.node).is_some_and(|s| {
+                    h.index < s.points.len() && (h.kind == PointKind::Edit || !cv_is_ep(s.kind, s.is_closed(), s.points.len(), h.index))
+                })
+        });
+    }
+
     /// Eingabe: Hover, Ziehen starten/aktualisieren/beenden. `true`, wenn die Maus einem Punkt gehört
     /// (kein Picking, kein Gizmo).
     pub fn input(&mut self, ui: &egui::Ui, o: &mut OpenMap, view: &View, resp: &egui::Response, keys: Option<&Keybinds>, roads: &mut RoadViewState) -> bool {
@@ -263,6 +345,11 @@ impl SplineViewState {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         if pressed {
             let sv = views.iter().find(|v| v.node == h.node).expect("aus views");
+            o.map.selection.set_primary(h.node);
+            self.selected = Some(h);
+            if !down {
+                return true;
+            }
             o.map.begin_transaction(t!("Move spline point"));
             self.drag = Some(PointDrag::begin(h, sv.point(h), shift, view, p, sv.world));
         }
@@ -374,7 +461,7 @@ impl SplineViewState {
     pub fn paint(&self, painter: &egui::Painter, map: &MapDocument, view: &View) {
         for n in self.shown(map) {
             let Some(sv) = SplineView::new(map, n) else { continue };
-            paint_spline(painter, &sv, view, self.points, self.hover, self.drag.as_ref().filter(|d| !d.cancelled).map(|d| d.handle));
+            paint_spline(painter, &sv, view, self.points, self.hover, self.selected);
         }
     }
 }
@@ -383,15 +470,23 @@ fn apply_drag(map: &mut MapDocument, d: &PointDrag, target_world: Vec3) -> Resul
     let Some(s) = map.spline(d.handle.node) else { return Ok(()) };
     let target = d.world_inv.transform_point3(target_world);
     let cvs: Vec<Vec3> = s.points.iter().map(|&p| Vec3::from(p)).collect();
-    let new = match d.handle.kind {
-        PointKind::Edit => move_edit_point(s.kind, s.is_closed(), &cvs, d.handle.index, target),
+    set_point(map, d.handle, &cvs, target)
+}
+
+fn set_point(map: &mut MapDocument, h: PointHandle, cvs: &[Vec3], target: Vec3) -> Result<(), scene::SceneError> {
+    let Some(s) = map.spline(h.node) else { return Ok(()) };
+    if h.index >= cvs.len() || s.points.len() != cvs.len() {
+        return Ok(());
+    }
+    let new = match h.kind {
+        PointKind::Edit => move_edit_point(s.kind, s.is_closed(), cvs, h.index, target),
         PointKind::Control => {
-            let mut c = cvs.clone();
-            c[d.handle.index] = target;
+            let mut c = cvs.to_vec();
+            c[h.index] = target;
             c
         }
     };
-    map.set_spline_points(d.handle.node, new.iter().map(|v| v.to_array()).collect())
+    map.set_spline_points(h.node, new.iter().map(|v| v.to_array()).collect())
 }
 
 pub(crate) fn pos(v: Vec2) -> Pos2 {
@@ -471,7 +566,8 @@ fn paint_spline(painter: &egui::Painter, sv: &SplineView, view: &View, opts: Poi
         let r = if hover == Some(h) || active == Some(h) { 5.5 } else { 4.0 };
         painter.rect_filled(egui::Rect::from_center_size(q, egui::vec2(2.0 * r, 2.0 * r)), 0.0, CV_COLOR);
         if hover == Some(h) || active == Some(h) {
-            painter.rect_stroke(egui::Rect::from_center_size(q, egui::vec2(2.0 * r + 3.0, 2.0 * r + 3.0)), 0.0, Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Middle);
+            let color = if active == Some(h) { Color32::GOLD } else { Color32::WHITE };
+            painter.rect_stroke(egui::Rect::from_center_size(q, egui::vec2(2.0 * r + 3.0, 2.0 * r + 3.0)), 0.0, Stroke::new(1.5, color), egui::StrokeKind::Middle);
         }
     }
     // EPs (rot) mit Abständen, S/E
@@ -482,7 +578,7 @@ fn paint_spline(painter: &egui::Painter, sv: &SplineView, view: &View, opts: Poi
         let hot = hover == Some(h) || active == Some(h);
         painter.circle_filled(q, if hot { 5.5 } else { 4.0 }, EP_COLOR);
         if hot {
-            painter.circle_stroke(q, 7.5, Stroke::new(1.5, Color32::WHITE));
+            painter.circle_stroke(q, 7.5, Stroke::new(1.5, if active == Some(h) { Color32::GOLD } else { Color32::WHITE }));
         }
         if n <= 200 || i % (n / 100).max(1) == 0 || i + 1 == n {
             outlined_text(painter, q + egui::vec2(0.0, 8.0), Align2::CENTER_TOP, &format!("{:.2}", sv.distances[i]), 11.0, Color32::WHITE);

@@ -7,7 +7,7 @@ use render::glam::{Vec2, Vec3};
 use render::{RenderSettings, RenderStats};
 
 use crate::camera::{apply_navigation, EditorCamera, NavInput, NavOutcome, NavScheme, NavSettings};
-use crate::gizmo::{self, DragState, GizmoSettings, Handle, ModalTransform};
+use crate::gizmo::{self, DragState, GizmoMode, GizmoSettings, Handle, ModalTransform, Targets};
 use crate::keybinds::{Command, Gesture, Keybinds};
 use crate::panels::OpenMap;
 use crate::theme::Theme;
@@ -146,6 +146,23 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     let resp = ui.allocate_rect(rect, Sense::click_and_drag());
     let make_view = |cam: &EditorCamera| gizmo::View::new(cam, Vec2::new(rect.left(), rect.top()), Vec2::new(rect.width(), rect.height()));
     let mut view = make_view(&st.camera);
+    st.splines.points = crate::spline_overlay::PointOptions {
+        show_cvs: st.view.show.spline_cvs,
+        show_eps: st.view.show.spline_eps,
+        pick_cvs: st.view.pick.spline_cvs,
+        pick_eps: st.view.pick.spline_eps,
+    };
+    st.splines.hover = None;
+    st.gizmo_hover = None;
+    if let Some(o) = open.as_deref_mut() {
+        st.splines.validate_selection(&o.map);
+        if shortcuts_enabled && st.loading.is_none() && st.modal_transform.is_none() && st.modal_click.is_none()
+            && st.fields.draw.is_none() && st.roads.draw.is_none() && !st.placing && !st.navigating
+            && !ui.ctx().text_edit_focused() && ui.input(|i| i.focused && !i.pointer.secondary_down())
+        {
+            st.modal_transform = st.splines.edit_keys(ui.ctx(), &mut o.map, keys, &mut st.roads, &view, resp.hovered());
+        }
+    }
     let modal_consumed = open.as_deref_mut().is_some_and(|o| {
         modal_input(ui, st, o, &view, &resp, keys, shortcuts_enabled)
     });
@@ -272,26 +289,26 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
             _ => false,
         };
     let tool_consumed = tool_consumed || surface_consumed;
-    let gizmo_consumed = modal_consumed || tool_consumed
-        || match open.as_deref_mut() {
-            Some(o) if shortcuts_enabled && st.loading.is_none() => gizmo_input(ui, st, o, &view, &resp, rect, keys, tool_keys.is_some()),
-            _ => false,
-        };
-
-    // ---- Spline-Punkte (rot = Edit Point, blau = Control Vertex): nach dem Gizmo, vor dem Picking
-    st.splines.points = crate::spline_overlay::PointOptions {
-        show_cvs: st.view.show.spline_cvs,
-        show_eps: st.view.show.spline_eps,
-        pick_cvs: st.view.pick.spline_cvs,
-        pick_eps: st.view.pick.spline_eps,
-    };
+    // Punkte vor dem Gizmo: Der Startpunkt liegt oft genau im Skaliergriff des Objekts.
+    if !modal_consumed && !tool_consumed && st.gizmo_drag.is_none() && st.splines.drag.is_none()
+        && st.splines.selected.is_some() && resp.hovered() && tool_keys.is_some_and(|k| k.take(ui.ctx(), Command::GizmoCancel))
+    {
+        st.splines.selected = None;
+    }
     let spline_consumed = !modal_consumed && !tool_consumed
-        && (st.splines.drag.is_some() || (!gizmo_consumed && st.gizmo_hover.is_none() && !st.navigating))
+        && (st.splines.drag.is_some() || (st.gizmo_drag.is_none() && !st.navigating))
         && match open.as_deref_mut() {
             Some(o) if shortcuts_enabled && st.loading.is_none() => st.splines.input(ui, o, &view, &resp, tool_keys, &mut st.roads),
             _ => false,
         };
-    let gizmo_consumed = gizmo_consumed || spline_consumed;
+    let gizmo_consumed = modal_consumed || tool_consumed || spline_consumed
+        || match open.as_deref_mut() {
+            Some(o) if shortcuts_enabled && st.loading.is_none() => gizmo_input(ui, st, o, &view, &resp, rect, keys, tool_keys.is_some()),
+            _ => false,
+        };
+    if resp.clicked() && !gizmo_consumed {
+        st.splines.selected = None;
+    }
 
     // ---- Feld-Overlay: Klick auf Polygonpunkt oder Feld-Label wählt diesen Node (vor dem normalen Picking)
     let mut overlay_consumed = false;
@@ -495,6 +512,64 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     false
 }
 
+fn transform_pivot(st: &ViewportState, map: &scene::MapDocument) -> Option<render::glam::Mat4> {
+    match st.splines.selected {
+        Some(h) => h.pivot(map),
+        None => gizmo::pivot_world(map),
+    }
+}
+
+fn gizmo_mode(st: &ViewportState) -> GizmoMode {
+    if st.splines.selected.is_some() { GizmoMode::Translate } else { st.gizmo.mode }
+}
+
+fn transform_targets(st: &ViewportState, map: &scene::MapDocument) -> Option<Targets> {
+    if let Some(h) = st.splines.selected {
+        return crate::spline_overlay::PointMove::new(map, h).map(Targets::Point);
+    }
+    let nodes = gizmo::drag_targets(map);
+    (!nodes.is_empty() && nodes.iter().all(|t| t.parent_world.inverse().is_finite())).then_some(Targets::Nodes(nodes))
+}
+
+fn preview_transform(
+    map: &mut scene::MapDocument, roads: &mut crate::road_overlay::RoadViewState,
+    targets: &Targets, op: gizmo::Op,
+    node_transforms: impl FnOnce() -> Vec<(scene::NodeId, scene::Transform)>,
+) -> Result<(), scene::SceneError> {
+    if let Targets::Point(point) = targets {
+        let gizmo::Op::Translate(delta) = op else { unreachable!("Punkte lassen sich nur verschieben") };
+        return point.update(map, roads, delta);
+    }
+    let nodes = node_transforms();
+    if nodes.is_empty() {
+        if map.transaction_len().is_some_and(|len| len > 0) {
+            map.cancel_transaction();
+            map.begin_transaction(targets.label());
+        }
+    } else {
+        map.execute(scene::Command::SetTransforms { nodes })?;
+    }
+    Ok(())
+}
+
+fn finish_transform(o: &mut OpenMap, roads: &mut crate::road_overlay::RoadViewState, targets: &Targets) {
+    if let Targets::Point(point) = targets {
+        roads.point_step(&mut o.map, point.handle, crate::road_overlay::PointStep::Released);
+    }
+    o.map.commit_transaction();
+}
+
+impl ViewportState {
+    pub fn cancel_modal(&mut self, map: &mut scene::MapDocument) -> bool {
+        let Some(transform) = self.modal_transform.take() else { return false };
+        if let Some(extrusion) = transform.extrusion() {
+            self.splines.selected = extrusion.previous;
+        }
+        map.cancel_transaction();
+        true
+    }
+}
+
 fn modal_input(
     ui: &egui::Ui, st: &mut ViewportState, o: &mut OpenMap, view: &gizmo::View,
     resp: &egui::Response, keys: &Keybinds, shortcuts_enabled: bool,
@@ -505,13 +580,10 @@ fn modal_input(
         }
         return true;
     }
-    let allowed = shortcuts_enabled && st.blender_transforms && st.loading.is_none() && st.fields.draw.is_none() && st.roads.draw.is_none() && ui.input(|i| i.focused);
+    let extruding = st.modal_transform.as_ref().is_some_and(|t| t.extrusion().is_some());
+    let allowed = shortcuts_enabled && (st.blender_transforms || extruding) && st.loading.is_none() && st.fields.draw.is_none() && st.roads.draw.is_none() && ui.input(|i| i.focused);
     if !allowed {
-        let cancelled = st.modal_transform.take().is_some();
-        if cancelled {
-            o.map.cancel_transaction();
-        }
-        return cancelled;
+        return st.cancel_modal(&mut o.map);
     }
     if st.modal_transform.is_none() {
         if !resp.hovered() || st.gizmo_drag.is_some() || o.map.in_transaction()
@@ -531,21 +603,21 @@ fn modal_input(
         let Some((mode, repeat)) = ui.input(|i| i.events.iter().find_map(start_mode)) else {
             return false;
         };
-        let Some((pointer, pivot)) = ui.input(|i| i.pointer.latest_pos()).zip(gizmo::pivot_world(&o.map)) else {
+        if st.splines.selected.is_some() && mode != GizmoMode::Translate {
+            return false;
+        }
+        let Some((pointer, pivot)) = ui.input(|i| i.pointer.latest_pos()).zip(transform_pivot(st, &o.map)) else {
             return false;
         };
         let Some(frame) = gizmo::GizmoFrame::new(&pivot, gizmo::GizmoSpace::Local, view) else {
             return false;
         };
-        let targets = gizmo::drag_targets(&o.map);
-        if targets.is_empty() || targets.iter().any(|target| !target.parent_world.inverse().is_finite()) {
-            return false;
-        }
+        let Some(targets) = transform_targets(st, &o.map) else { return false };
         ui.input_mut(|i| i.events.retain(|event| start_mode(event).is_none()));
         if repeat {
             return false;
         }
-        o.map.begin_transaction(t!("Transform"));
+        o.map.begin_transaction(targets.label());
         st.modal_transform = Some(ModalTransform::new(mode, frame, Vec2::new(pointer.x, pointer.y), targets));
         st.gizmo_hover = None;
     }
@@ -574,13 +646,9 @@ fn modal_input(
     }));
     if !cancel {
         if let Some(p) = pointer {
-            if let Some(nodes) = transform.update(view, Vec2::new(p.x, p.y), &st.gizmo.snap, st.gizmo.snap.enabled != invert_snap) {
-                if nodes.is_empty() {
-                    if o.map.transaction_len().is_some_and(|len| len > 0) {
-                        o.map.cancel_transaction();
-                        o.map.begin_transaction(t!("Transform"));
-                    }
-                } else if let Err(e) = o.map.execute(scene::Command::SetTransforms { nodes }) {
+            if let Some(op) = transform.update(view, Vec2::new(p.x, p.y), &st.gizmo.snap, st.gizmo.snap.enabled != invert_snap) {
+                let result = preview_transform(&mut o.map, &mut st.roads, &transform.targets, op, || transform.node_transforms(op));
+                if let Err(e) = result {
                     tracing::error!("{}", t!("Transform: {e}"));
                     cancel = true;
                 }
@@ -588,12 +656,15 @@ fn modal_input(
         }
     }
     if cancel || confirm {
-        if cancel {
-            o.map.cancel_transaction();
+        // Keine deckungsgleichen Endpunkte hinterlassen, wenn E ohne Bewegung bestätigt wird.
+        let empty = extruding && !transform.has_translation() && st.splines.selected
+            .and_then(|h| o.map.spline(h.node)).is_some_and(|s| !s.is_closed());
+        if cancel || empty {
+            st.cancel_modal(&mut o.map);
         } else {
-            o.map.commit_transaction();
+            finish_transform(o, &mut st.roads, &transform.targets);
+            st.modal_transform = None;
         }
-        st.modal_transform = None;
         st.modal_click = if right { Some(PointerButton::Secondary) } else if left && resp.contains_pointer() {
             Some(PointerButton::Primary)
         } else {
@@ -637,9 +708,12 @@ fn gizmo_input(
                 let before = d.last_op;
                 if let Some(op) = d.update(view, p, &st.gizmo.snap, snap_on) {
                     if Some(op) != before {
-                        let nodes = gizmo::apply_op(op, &d.frame, &d.targets);
-                        if let Err(e) = o.map.execute(scene::Command::SetTransforms { nodes }) {
+                        let result = preview_transform(&mut o.map, &mut st.roads, &d.targets, op,
+                            || gizmo::apply_op(op, &d.frame, d.targets.nodes()));
+                        if let Err(e) = result {
                             tracing::error!("{}", t!("Transform: {e}"));
+                            o.map.cancel_transaction();
+                            d.cancelled = true;
                         }
                     }
                 }
@@ -647,7 +721,7 @@ fn gizmo_input(
         }
         if !down {
             if !d.cancelled {
-                o.map.commit_transaction();
+                finish_transform(o, &mut st.roads, &d.targets);
             }
             st.gizmo_drag = None;
         }
@@ -659,14 +733,13 @@ fn gizmo_input(
     if !resp.hovered() || st.navigating || !rect.contains(egui::pos2(p.x, p.y)) {
         return false;
     }
-    let Some(frame) = gizmo::pivot_world(&o.map).and_then(|w| gizmo::GizmoFrame::new(&w, st.gizmo.space, view)) else {
+    let Some(frame) = transform_pivot(st, &o.map).and_then(|w| gizmo::GizmoFrame::new(&w, st.gizmo.space, view)) else {
         return false;
     };
-    st.gizmo_hover = gizmo::hit_test(&frame, view, st.gizmo.mode, p);
+    st.gizmo_hover = gizmo::hit_test(&frame, view, gizmo_mode(st), p);
     if let (true, Some(handle)) = (pressed, st.gizmo_hover) {
-        let targets = gizmo::drag_targets(&o.map);
-        if !targets.is_empty() {
-            o.map.begin_transaction(t!("Transform"));
+        if let Some(targets) = transform_targets(st, &o.map) {
+            o.map.begin_transaction(targets.label());
             st.gizmo_drag = Some(DragState::new(handle, frame, targets, view, p));
             return true;
         }
@@ -676,11 +749,11 @@ fn gizmo_input(
 
 /// Gizmo am aktuellen Pivot und Wertanzeige beim Ziehen.
 fn draw_gizmo(painter: &egui::Painter, st: &ViewportState, o: &OpenMap, view: &gizmo::View, theme: &Theme) {
-    let Some(frame) = gizmo::pivot_world(&o.map).and_then(|w| gizmo::GizmoFrame::new(&w, st.gizmo.space, view)) else {
+    let Some(frame) = transform_pivot(st, &o.map).and_then(|w| gizmo::GizmoFrame::new(&w, st.gizmo.space, view)) else {
         return;
     };
     let drag = st.gizmo_drag.as_ref().filter(|d| !d.cancelled);
-    gizmo::draw(painter, &frame, view, st.gizmo.mode, st.gizmo_hover, drag);
+    gizmo::draw(painter, &frame, view, gizmo_mode(st), st.gizmo_hover, drag);
     if let (Some(d), Some(p)) = (drag, painter.ctx().pointer_latest_pos()) {
         if let Some(op) = d.last_op {
             let text = gizmo::op_label(d.handle, op, &d.frame);
@@ -1810,6 +1883,164 @@ mod tests {
         let s = h.o.map.spline(n).unwrap();
         let cvs: Vec<Vec3> = s.points.iter().map(|&p| Vec3::from(p)).collect();
         scene::spline::edit_points(s.kind, s.is_closed(), &cvs)
+    }
+
+    fn select_point(h: &mut Harness, p: Vec3) {
+        let pos = h.screen(p);
+        h.run(vec![egui::Event::PointerMoved(pos)]);
+        h.button(pos, PointerButton::Primary, true);
+        h.button(pos, PointerButton::Primary, false);
+        assert!(!h.o.map.in_transaction());
+        assert!(!h.o.map.can_undo(), "Punktauswahl ist keine Änderung");
+    }
+
+    #[test]
+    fn spline_insert_continues_the_nearer_end_and_keeps_old_edit_points() {
+        let (mut h, n) = spline_harness();
+        let before = eps(&h, n);
+        h.run(vec![egui::Event::PointerMoved(h.screen(before[1]))]);
+        h.key(egui::Key::Insert);
+        let after = eps(&h, n);
+        assert_eq!(after.len(), 4);
+        assert!(after[3].distance(2.0 * before[2] - before[1]) < 1e-4);
+        assert!(after.iter().zip(&before).all(|(a, b)| a.distance(*b) < 1e-4));
+        assert!(h.o.map.undo());
+        assert_eq!(eps(&h, n), before);
+        select_point(&mut h, before[0]);
+        h.key(egui::Key::Insert);
+        h.key(egui::Key::Insert);
+        let after = eps(&h, n);
+        assert_eq!(after.len(), 5);
+        assert!(after[0].distance(3.0 * before[0] - 2.0 * before[1]) < 1e-4);
+        assert_eq!(h.st.splines.selected.unwrap().index, 0);
+    }
+
+    #[test]
+    fn spline_extrude_places_from_endpoint_in_one_step_or_cancels() {
+        use egui::Key::*;
+        let (mut h, n) = spline_harness();
+        let before = eps(&h, n);
+        select_point(&mut h, before[1]);
+        let old_selection = h.st.splines.selected;
+        for key in [E, X, Num3, Escape] { h.key(key); }
+        assert_eq!(eps(&h, n), before);
+        assert_eq!(h.st.splines.selected, old_selection);
+        assert!(!h.o.map.can_undo());
+        for key in [E, X, Num2, Backspace, Num4, Enter] { h.key(key); }
+        let after = eps(&h, n);
+        assert_eq!(after.len(), 4);
+        assert!(after[3].distance(before[2] + Vec3::X * 4.0) < 1e-4);
+        assert_eq!(h.st.splines.selected.unwrap().index, 3);
+        assert!(h.o.map.undo());
+        assert_eq!(eps(&h, n), before);
+        assert!(!h.o.map.can_undo());
+    }
+
+    #[test]
+    fn spline_delete_and_backspace_remove_only_the_point_and_protect_minimum() {
+        for key in [egui::Key::Delete, egui::Key::Backspace] {
+            let (mut h, n) = spline_harness();
+            let before = eps(&h, n);
+            select_point(&mut h, before[1]);
+            h.key(key);
+            assert_eq!(eps(&h, n), [before[0], before[2]]);
+            h.key(egui::Key::Delete);
+            assert!(!h.ctx.input(|i| h.keys.pressed(i, Command::Delete)), "kein Entf für das ganze Objekt");
+            assert_eq!(eps(&h, n).len(), 2);
+            assert_eq!(h.o.map.selection.primary(), Some(n));
+            assert!(h.o.map.undo());
+            assert_eq!(eps(&h, n), before);
+            assert!(!h.o.map.can_undo());
+        }
+    }
+
+    #[test]
+    fn spline_delete_blue_point_leaves_other_cvs_unchanged() {
+        let (mut h, n) = spline_harness();
+        let mut points = vec![[0.0, 0.0, 0.0], [3.0, 0.0, 5.0], [6.0, 0.0, 2.0], [10.0, 0.0, 0.0]];
+        h.o.map.set_spline_points(n, points.clone()).unwrap();
+        h.o.map.clear_history();
+        select_point(&mut h, Vec3::from(points.remove(1)));
+        h.key(egui::Key::Delete);
+        assert_eq!(h.o.map.spline(n).unwrap().points, points);
+    }
+
+    #[test]
+    fn spline_point_at_origin_takes_priority_and_moves_with_g() {
+        use egui::Key::*;
+        let (mut h, n) = spline_harness();
+        let before = eps(&h, n);
+        select_point(&mut h, before[0]);
+        h.run(vec![egui::Event::PointerMoved(h.screen(before[1]))]);
+        for key in [G, X, Num2, Enter] { h.key(key); }
+        let after = eps(&h, n);
+        assert!((after[0] - before[0] - Vec3::X * 2.0).length() < 1e-4);
+        assert!((after[1] - before[1]).length() < 1e-4 && after[2] == before[2]);
+        assert_eq!(h.o.map.local_transform(n).translation, Vec3::ZERO);
+        assert_eq!(h.o.map.undo_label(), Some("Move spline point"));
+        assert!(h.o.map.undo());
+        assert_eq!(eps(&h, n), before);
+        assert!(!h.o.map.can_undo());
+    }
+
+    #[test]
+    fn spline_point_cancel_keeps_selection_and_second_escape_returns_to_object() {
+        use egui::Key::*;
+        let (mut h, n) = spline_harness();
+        let before = eps(&h, n);
+        select_point(&mut h, before[1]);
+        h.key(G);
+        h.run(vec![egui::Event::PointerMoved(h.screen(before[1] + Vec3::X))]);
+        assert!(eps(&h, n)[1].distance(before[1]) > 0.5);
+        h.key(Escape);
+        assert_eq!(eps(&h, n), before);
+        assert!(!h.o.map.can_undo());
+        assert!(h.st.splines.selected.is_some());
+        h.key(Escape);
+        assert!(h.st.splines.selected.is_none());
+        for key in [G, X, Num3, Enter] { h.key(key); }
+        assert_eq!(h.o.map.local_transform(n).translation, Vec3::X * 3.0);
+        assert_eq!(eps(&h, n), before);
+    }
+
+    #[test]
+    fn spline_point_world_delta_respects_rotated_scaled_spline_and_pick_filter() {
+        use egui::Key::*;
+        let (mut h, n) = spline_harness();
+        let mut tr = h.o.map.local_transform(n);
+        tr.rotation_deg.y = 90.0;
+        tr.scale = Vec3::new(1.0, 1.0, 2.0);
+        tr.translation = Vec3::new(5.0, 0.0, 2.0);
+        h.o.map.execute(scene::Command::SetTransforms { nodes: vec![(n, tr)] }).unwrap();
+        h.o.map.clear_history();
+        select_point(&mut h, tr.translation);
+        for key in [G, X, Num4, Enter] { h.key(key); }
+        let world = h.o.map.world_matrix(n).unwrap();
+        assert!(world.transform_point3(eps(&h, n)[0]).distance(tr.translation + Vec3::X * 4.0) < 1e-4);
+        assert_eq!(h.o.map.local_transform(n), tr);
+        h.st.view.pick.spline_eps = false;
+        h.run(Vec::new());
+        assert!(h.st.splines.selected.is_none());
+    }
+
+    #[test]
+    fn spline_point_gizmo_moves_only_the_selected_cv() {
+        let (mut h, n) = spline_harness();
+        let before = h.o.map.spline(n).unwrap().points.clone();
+        let cv = Vec3::from(before[1]);
+        select_point(&mut h, cv);
+        let radius = h.view().world_per_px(cv) * gizmo::RADIUS_PX;
+        let grab = cv + Vec3::X * radius * 0.75;
+        let to = h.screen(grab + Vec3::X * 1.5);
+        h.press_and_move(h.screen(grab), to);
+        h.button(to, PointerButton::Primary, false);
+        let after = &h.o.map.spline(n).unwrap().points;
+        assert!((Vec3::from(after[1]) - cv - Vec3::X * 1.5).length() < 0.01);
+        assert_eq!((after[0], after[2]), (before[0], before[2]));
+        assert_eq!(h.o.map.local_transform(n).translation, Vec3::ZERO);
+        assert!(h.o.map.undo());
+        assert_eq!(h.o.map.spline(n).unwrap().points, before);
+        assert!(!h.o.map.can_undo());
     }
 
     #[test]

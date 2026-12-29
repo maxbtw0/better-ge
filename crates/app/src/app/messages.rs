@@ -283,6 +283,11 @@ impl BetterGeApp {
                     (t!("{} while dragging", keys.modifier(Gesture::InvertSnap).label()), t!("Invert snapping")),
                     (t!("{} / RMB while dragging", keys.text(Command::GizmoCancel)), t!("Cancel")),
                 ]);
+                controls_group(ui, theme, t!("Splines"), &[
+                    (keys.text(Command::SplineExtend), t!("Extend spline")),
+                    (keys.text(Command::SplineExtrude), t!("Extrude spline point")),
+                    ([Command::Delete, Command::SplineDeleteAlternate].map(|c| keys.text(c)).join(" / "), t!("Delete spline point")),
+                ]);
                 if config.blender_transforms {
                     let axes = if config.blender_z_up_keys {
                         t!("World axis (Y and Z swapped), again for object axis, then free")

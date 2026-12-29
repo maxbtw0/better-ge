@@ -34,7 +34,7 @@ pub struct ModalTransform {
     constraint: Constraint,
     local_frame: GizmoFrame,
     start_mouse: Vec2,
-    targets: Vec<Target>,
+    pub targets: Targets,
     last_op: Option<Op>,
     angle: f32,
     previous_angle: f32,
@@ -42,11 +42,22 @@ pub struct ModalTransform {
 }
 
 impl ModalTransform {
+    pub fn extrusion(&self) -> Option<&crate::spline_overlay::Extrusion> {
+        match &self.targets {
+            Targets::Point(point) => point.extrusion.as_ref(),
+            Targets::Nodes(_) => None,
+        }
+    }
+
+    pub fn has_translation(&self) -> bool {
+        matches!(self.last_op, Some(Op::Translate(delta)) if delta != Vec3::ZERO)
+    }
+
     pub fn new(
         mode: GizmoMode,
         local_frame: GizmoFrame,
         start_mouse: Vec2,
-        targets: Vec<Target>,
+        targets: Targets,
     ) -> Self {
         Self {
             mode,
@@ -160,14 +171,14 @@ impl ModalTransform {
         }
     }
 
-    /// `Some([])` setzt die Vorschau auf den unveränderten Startzustand zurück.
+    /// Wie beim Gizmo ist die Operation relativ zum Startzustand.
     pub fn update(
         &mut self,
         view: &View,
         mouse: Vec2,
         settings: &SnapSettings,
         snap_on: bool,
-    ) -> Option<Vec<(NodeId, Transform)>> {
+    ) -> Option<Op> {
         let frame = self.frame();
         let op = if self.number.is_empty() {
             self.mouse_op(view, mouse, settings, snap_on, &frame)?
@@ -178,21 +189,27 @@ impl ModalTransform {
             return None;
         }
         self.last_op = Some(op);
+        Some(op)
+    }
+
+    /// Ein leeres Ergebnis setzt die Vorschau auf den Startzustand zurück.
+    pub fn node_transforms(&self, op: Op) -> Vec<(NodeId, Transform)> {
+        let frame = self.frame();
         let mut nodes = match op {
             Op::Translate(delta) if delta == Vec3::ZERO => Vec::new(),
             Op::Rotate { angle_deg: 0.0, .. } => Vec::new(),
             Op::Scale(factors) if factors == Vec3::ONE => Vec::new(),
             Op::Scale(factors) => self.scale(&frame, factors),
-            _ => apply_op(op, &frame, &self.targets),
+            _ => apply_op(op, &frame, self.targets.nodes()),
         };
         if nodes
             .iter()
-            .zip(&self.targets)
+            .zip(self.targets.nodes())
             .all(|((_, transform), target)| *transform == target.start)
         {
             nodes.clear();
         }
-        Some(nodes)
+        nodes
     }
 
     fn mouse_op(
@@ -305,7 +322,7 @@ impl ModalTransform {
 
     fn scale(&self, frame: &GizmoFrame, factors: Vec3) -> Vec<(NodeId, Transform)> {
         let stretch = frame.axes * Mat3::from_diagonal(factors) * frame.axes.transpose();
-        self.targets
+        self.targets.nodes()
             .iter()
             .map(|t| {
                 let parent = Mat3::from_mat4(t.parent_world);
@@ -374,7 +391,7 @@ impl ModalTransform {
     ) {
         // Bei riesigen Auswahlen genügt ein Teil der Kreuze.
         const MAX_CROSSES: usize = 1000;
-        let groups = self.targets.iter().filter(|t| map.kind(t.node) == scene::NodeKind::TransformGroup);
+        let groups = self.targets.nodes().iter().filter(|t| map.kind(t.node) == scene::NodeKind::TransformGroup);
         let mut left = MAX_CROSSES;
         for t in groups {
             if left == 0 {
