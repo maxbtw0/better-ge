@@ -130,10 +130,28 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
 }
 
-// Farbkorrektur nach `colorGrading.xml`. Aufbau und Namen der Werte wie bei der Unreal Engine: je Helligkeitsbereich
-// Sättigung, Kontrast um 18 % Grau, Gamma, Verstärkung. [H: dieselbe Reihenfolge im GE]
+// Farbkorrektur nach `colorGrading.xml`: je Helligkeitsbereich Sättigung, Kontrast um 18 % Grau, Gamma, Verstärkung.
+// Die Engine rechnet im weiten Farbraum AP1, damit kräftige Farben nicht umschlagen.
+const AP1_LUMA: vec3f = vec3f(0.2722287, 0.6740818, 0.0536895);
+
+fn srgb_to_ap1(c: vec3f) -> vec3f {
+    return vec3f(
+        dot(c, vec3f(0.613100, 0.339520, 0.047380)),
+        dot(c, vec3f(0.070191, 0.916359, 0.013450)),
+        dot(c, vec3f(0.020620, 0.109570, 0.869810)),
+    );
+}
+
+fn ap1_to_srgb(c: vec3f) -> vec3f {
+    return vec3f(
+        dot(c, vec3f(1.705040, -0.621778, -0.083262)),
+        dot(c, vec3f(-0.130249, 1.140795, -0.010546)),
+        dot(c, vec3f(-0.024013, -0.128966, 1.152979)),
+    );
+}
+
 fn grade_range(c: vec3f, i: u32) -> vec3f {
-    let luma = dot(c, vec3f(0.2126, 0.7152, 0.0722));
+    let luma = dot(c, AP1_LUMA);
     var v = max(mix(vec3f(luma), c, blit.grading[i].rgb), vec3f(0.0));
     v = pow(v / 0.18, blit.grading[i + 1u].rgb) * 0.18;
     v = pow(v, 1.0 / max(blit.grading[i + 2u].rgb, vec3f(0.01)));
@@ -141,7 +159,7 @@ fn grade_range(c: vec3f, i: u32) -> vec3f {
 }
 
 fn grade(c: vec3f) -> vec3f {
-    let luma = dot(c, vec3f(0.2126, 0.7152, 0.0722));
+    let luma = dot(c, AP1_LUMA);
     let shadows = 1.0 - smoothstep(0.0, max(blit.env.z, 1e-4), luma);
     let highlights = smoothstep(min(blit.env.w, 0.999), 1.0, luma);
     return grade_range(c, 0u) * shadows + grade_range(c, 4u) * (1.0 - shadows - highlights) + grade_range(c, 8u) * highlights;
@@ -172,7 +190,7 @@ fn display(uv: vec2<f32>) -> vec3<f32> {
         }
     }
     if (blit.env.x > 0.5) {
-        c = grade(max(c, vec3f(0.0)) * blit.env.y);
+        c = max(ap1_to_srgb(grade(srgb_to_ap1(max(c, vec3f(0.0)) * blit.env.y))), vec3f(0.0));
     }
     c = select(tonemap_aces(c), clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), blit.flags.x > 0.5);
     if (blit.flags.w > 0.5) {

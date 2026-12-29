@@ -378,14 +378,15 @@ fn sky_radiance(dir: vec3<f32>) -> vec3<f32> {
     return mix(cam.sky.rgb, select(nadir, zenith, dir.y >= 0.0), up);
 }
 
-// Nebel zwischen zwei Höhen auf der Strecke `d`: bis Höhe 0 voll, bis zur Oberkante linear auf 0. [H]
+// Nebelmenge zwischen zwei Höhen auf der Strecke `d`. Unter Höhe 0 voll, darüber exponentiell abnehmend, über der
+// Oberkante nichts. Die Abnahme steht nicht in der environment.xml: 1 % an der Oberkante angenommen [H].
 fn fog_depth(from_y: f32, to_y: f32, d: f32) -> f32 {
     let top = max(cam.haze.y, 1.0);
+    let k = 4.6 / top;
     let a = vec2f(min(from_y, to_y), max(from_y, to_y));
-    let c = clamp(a, vec2f(0.0), vec2f(top));
-    let sums = c - c * c / (2.0 * top) + min(a, vec2f(0.0));
+    let sums = (1.0 - exp(-k * clamp(a, vec2f(0.0), vec2f(top)))) / k + min(a, vec2f(0.0));
     let span = a.y - a.x;
-    let mean = select(clamp(1.0 - a.x / top, 0.0, 1.0), (sums.y - sums.x) / max(span, 1e-3), span > 0.5);
+    let mean = select(select(0.0, exp(-k * max(a.x, 0.0)), a.x < top), (sums.y - sums.x) / max(span, 1e-3), span > 0.5);
     return cam.haze.x * d * mean;
 }
 

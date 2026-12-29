@@ -38,7 +38,8 @@ Wolken-Voreinstellung (1 sonnig, 2 bewölkt, 3 Regen).
 - `autoExposure` = Zielhelligkeit und Grenzen in Blendenstufen [H]. Better GE schätzt die Helligkeit der Szene aus Sonne und Himmel,
   damit sich das Bild beim Schwenken nicht ändert
 - `colorGrading*.xml`: Schatten, Mitten, Lichter je mit Sättigung, Kontrast, Gamma, Verstärkung. Namen wie in der Unreal Engine,
-  dieselbe Rechnung angenommen [H]
+  Rechnung im Farbraum AP1 [V, Verhalten der Engine]. Die Filmkurve danach hat dort eigene Werte aus dem Programm; Better GE
+  bleibt bei der an T14a gemessenen ACES-Kurve
 - Lichtdurchlass der Wolken aus Bedeckung und `densityScale` geschätzt [H]
 
 ## Sichtbarkeitsmasken
@@ -54,5 +55,6 @@ Bits: [ge-programmordner.md](../reference/ge-programmordner.md).
 
 ## Nebel
 `<fog><heightFog>` je Jahreszeit: `groundLevelDensity` und `maxHeight` mit `min`/`max` [V]. Liegt das ganze Gelände über
-`maxHeight#max`, ist der Nebel nie zu sehen; das meldet „Nebelhöhe prüfen“ wie der GE [V]. Better GE nimmt am Boden Dichte · 0,01 je
-Meter an, linear auf 0 bis zur Oberkante [H]. `groundFog` wird nicht gezeigt.
+`maxHeight#max`, ist der Nebel nie zu sehen; das meldet „Nebelhöhe prüfen“ wie der GE [V]. Die Dichte nimmt mit der Höhe
+exponentiell ab, unter Höhe 0 bleibt sie voll [V]. Better GE nimmt am Boden Dichte · 0,01 je Meter und an der Oberkante 1 % davon
+an [H]. `groundFog` wird nicht gezeigt.
