@@ -57,6 +57,9 @@ pub enum Command {
     GizmoRotate,
     GizmoScale,
     GizmoCancel,
+    SplineExtend,
+    SplineExtrude,
+    SplineDeleteAlternate,
     FieldFinish,
     FieldRemovePoint,
     FieldCancel,
@@ -149,6 +152,11 @@ pub const GROUPS: &[(&str, &[Command], &[Gesture])] = &[
         &[Gesture::InvertSnap],
     ),
     (
+        i18n::tn!("Splines"),
+        &[SplineExtend, SplineExtrude, SplineDeleteAlternate],
+        &[],
+    ),
+    (
         i18n::tn!("Draw field"),
         &[FieldFinish, FieldRemovePoint, FieldCancel],
         &[],
@@ -212,6 +220,9 @@ impl Command {
             GizmoRotate => (t!("Rotate"), NONE, E, View),
             GizmoScale => (t!("Scale##verb"), NONE, R, View),
             GizmoCancel => (t!("Cancel transformation"), NONE, Escape, Drag),
+            SplineExtend => (t!("Extend spline"), NONE, Insert, View),
+            SplineExtrude => (t!("Extrude spline point"), NONE, E, Modal),
+            SplineDeleteAlternate => (t!("Delete spline point (alternative)"), NONE, Backspace, Drag),
             FieldFinish => (t!("Finish field"), NONE, Enter, Field),
             FieldRemovePoint => (t!("Remove last field point"), NONE, Backspace, Field),
             FieldCancel => (t!("Cancel drawing"), NONE, Escape, Field),
@@ -347,6 +358,11 @@ impl Keybinds {
                 continue;
             }
             let other_scope = other.definition().3;
+            if matches!((command, other), (SplineExtrude, GizmoRotate) | (GizmoRotate, SplineExtrude))
+                && shortcut == SplineExtrude.default_key()
+            {
+                continue;
+            }
             if !matches!(
                 (scope, other_scope),
                 (Scope::Fly, Scope::Modal)

@@ -42,6 +42,17 @@ pub struct ModalTransform {
 }
 
 impl ModalTransform {
+    pub fn extrusion(&self) -> Option<&crate::spline_overlay::Extrusion> {
+        match &self.targets {
+            Targets::Point(point) => point.extrusion.as_ref(),
+            Targets::Nodes(_) => None,
+        }
+    }
+
+    pub fn has_translation(&self) -> bool {
+        matches!(self.last_op, Some(Op::Translate(delta)) if delta != Vec3::ZERO)
+    }
+
     pub fn new(
         mode: GizmoMode,
         local_frame: GizmoFrame,

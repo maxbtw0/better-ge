@@ -1873,7 +1873,7 @@ impl BetterGeApp {
         let mode = view_shortcuts.then(|| {
             crate::gizmo::GizmoMode::ALL.into_iter().find(|&mode| keys.take(ctx, mode.into()))
         }).flatten();
-        if del {
+        if del && self.panels.viewport.splines.selected.is_none() {
             self.delete_selection();
         }
         if rename {
@@ -1901,8 +1901,8 @@ impl BetterGeApp {
     fn sync_render(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let Some(o) = self.panels.open.as_mut() else { return };
         let viewport = &mut self.panels.viewport;
-        if !std::mem::take(&mut viewport.modal_seen) && viewport.modal_transform.take().is_some() {
-            o.map.cancel_transaction();
+        if !std::mem::take(&mut viewport.modal_seen) {
+            viewport.cancel_modal(&mut o.map);
         }
         // offene Transaktion ohne gedrückte Maustaste (z. B. Panel während Drag geschlossen) abschließen
         if viewport.modal_transform.is_none() && !self.bench.as_ref().is_some_and(Bench::moving) && o.map.in_transaction() && !self.panels.material.holds_transaction() && !ctx.input(|i| i.pointer.any_down()) {

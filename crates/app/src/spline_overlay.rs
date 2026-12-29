@@ -20,6 +20,8 @@ use crate::panels::OpenMap;
 use crate::picking::Ray;
 use crate::road_overlay::{PointStep, RoadViewState};
 
+mod edit;
+
 /// Fangradius der Punkte in Bildschirmpunkten.
 pub const PICK_PX: f32 = 8.0;
 /// Unterteilung eines kubischen Segments für die Darstellung.
@@ -71,9 +73,15 @@ impl PointHandle {
 #[derive(Clone, Debug)]
 pub struct PointMove {
     pub handle: PointHandle,
+    pub extrusion: Option<Extrusion>,
     start: Vec3,
     world_inv: Mat4,
     cvs: Vec<Vec3>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Extrusion {
+    pub previous: Option<PointHandle>,
 }
 
 impl PointMove {
@@ -85,6 +93,7 @@ impl PointMove {
         }
         Some(Self {
             handle,
+            extrusion: None,
             start: handle.local_position(s)?,
             world_inv,
             cvs: s.points.iter().copied().map(Vec3::from).collect(),
@@ -92,7 +101,7 @@ impl PointMove {
     }
 
     pub fn update(&self, map: &mut MapDocument, roads: &mut RoadViewState, delta: Vec3) -> Result<(), scene::SceneError> {
-        if delta == Vec3::ZERO {
+        if delta == Vec3::ZERO && self.extrusion.is_none() {
             // Ein G ohne Bewegung oder die Rückkehr zum Ursprung erzeugt keinen Undo-Schritt.
             if map.spline(self.handle.node).is_some_and(|s| s.points.iter().copied().map(Vec3::from).ne(self.cvs.iter().copied())) {
                 map.cancel_transaction();

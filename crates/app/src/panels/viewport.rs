@@ -154,8 +154,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
     };
     st.splines.hover = None;
     st.gizmo_hover = None;
-    if let Some(o) = open.as_deref() {
+    if let Some(o) = open.as_deref_mut() {
         st.splines.validate_selection(&o.map);
+        if shortcuts_enabled && st.loading.is_none() && st.modal_transform.is_none() && st.modal_click.is_none()
+            && st.fields.draw.is_none() && st.roads.draw.is_none() && !st.placing && !st.navigating
+            && !ui.ctx().text_edit_focused() && ui.input(|i| i.focused && !i.pointer.secondary_down())
+        {
+            st.modal_transform = st.splines.edit_keys(ui.ctx(), &mut o.map, keys, &mut st.roads, &view, resp.hovered());
+        }
     }
     let modal_consumed = open.as_deref_mut().is_some_and(|o| {
         modal_input(ui, st, o, &view, &resp, keys, shortcuts_enabled)
@@ -553,6 +559,17 @@ fn finish_transform(o: &mut OpenMap, roads: &mut crate::road_overlay::RoadViewSt
     o.map.commit_transaction();
 }
 
+impl ViewportState {
+    pub fn cancel_modal(&mut self, map: &mut scene::MapDocument) -> bool {
+        let Some(transform) = self.modal_transform.take() else { return false };
+        if let Some(extrusion) = transform.extrusion() {
+            self.splines.selected = extrusion.previous;
+        }
+        map.cancel_transaction();
+        true
+    }
+}
+
 fn modal_input(
     ui: &egui::Ui, st: &mut ViewportState, o: &mut OpenMap, view: &gizmo::View,
     resp: &egui::Response, keys: &Keybinds, shortcuts_enabled: bool,
@@ -563,13 +580,10 @@ fn modal_input(
         }
         return true;
     }
-    let allowed = shortcuts_enabled && st.blender_transforms && st.loading.is_none() && st.fields.draw.is_none() && st.roads.draw.is_none() && ui.input(|i| i.focused);
+    let extruding = st.modal_transform.as_ref().is_some_and(|t| t.extrusion().is_some());
+    let allowed = shortcuts_enabled && (st.blender_transforms || extruding) && st.loading.is_none() && st.fields.draw.is_none() && st.roads.draw.is_none() && ui.input(|i| i.focused);
     if !allowed {
-        let cancelled = st.modal_transform.take().is_some();
-        if cancelled {
-            o.map.cancel_transaction();
-        }
-        return cancelled;
+        return st.cancel_modal(&mut o.map);
     }
     if st.modal_transform.is_none() {
         if !resp.hovered() || st.gizmo_drag.is_some() || o.map.in_transaction()
@@ -642,12 +656,15 @@ fn modal_input(
         }
     }
     if cancel || confirm {
-        if cancel {
-            o.map.cancel_transaction();
+        // Keine deckungsgleichen Endpunkte hinterlassen, wenn E ohne Bewegung bestätigt wird.
+        let empty = extruding && !transform.has_translation() && st.splines.selected
+            .and_then(|h| o.map.spline(h.node)).is_some_and(|s| !s.is_closed());
+        if cancel || empty {
+            st.cancel_modal(&mut o.map);
         } else {
             finish_transform(o, &mut st.roads, &transform.targets);
+            st.modal_transform = None;
         }
-        st.modal_transform = None;
         st.modal_click = if right { Some(PointerButton::Secondary) } else if left && resp.contains_pointer() {
             Some(PointerButton::Primary)
         } else {
@@ -1875,6 +1892,77 @@ mod tests {
         h.button(pos, PointerButton::Primary, false);
         assert!(!h.o.map.in_transaction());
         assert!(!h.o.map.can_undo(), "Punktauswahl ist keine Änderung");
+    }
+
+    #[test]
+    fn spline_insert_continues_the_nearer_end_and_keeps_old_edit_points() {
+        let (mut h, n) = spline_harness();
+        let before = eps(&h, n);
+        h.run(vec![egui::Event::PointerMoved(h.screen(before[1]))]);
+        h.key(egui::Key::Insert);
+        let after = eps(&h, n);
+        assert_eq!(after.len(), 4);
+        assert!(after[3].distance(2.0 * before[2] - before[1]) < 1e-4);
+        assert!(after.iter().zip(&before).all(|(a, b)| a.distance(*b) < 1e-4));
+        assert!(h.o.map.undo());
+        assert_eq!(eps(&h, n), before);
+        select_point(&mut h, before[0]);
+        h.key(egui::Key::Insert);
+        h.key(egui::Key::Insert);
+        let after = eps(&h, n);
+        assert_eq!(after.len(), 5);
+        assert!(after[0].distance(3.0 * before[0] - 2.0 * before[1]) < 1e-4);
+        assert_eq!(h.st.splines.selected.unwrap().index, 0);
+    }
+
+    #[test]
+    fn spline_extrude_places_from_endpoint_in_one_step_or_cancels() {
+        use egui::Key::*;
+        let (mut h, n) = spline_harness();
+        let before = eps(&h, n);
+        select_point(&mut h, before[1]);
+        let old_selection = h.st.splines.selected;
+        for key in [E, X, Num3, Escape] { h.key(key); }
+        assert_eq!(eps(&h, n), before);
+        assert_eq!(h.st.splines.selected, old_selection);
+        assert!(!h.o.map.can_undo());
+        for key in [E, X, Num2, Backspace, Num4, Enter] { h.key(key); }
+        let after = eps(&h, n);
+        assert_eq!(after.len(), 4);
+        assert!(after[3].distance(before[2] + Vec3::X * 4.0) < 1e-4);
+        assert_eq!(h.st.splines.selected.unwrap().index, 3);
+        assert!(h.o.map.undo());
+        assert_eq!(eps(&h, n), before);
+        assert!(!h.o.map.can_undo());
+    }
+
+    #[test]
+    fn spline_delete_and_backspace_remove_only_the_point_and_protect_minimum() {
+        for key in [egui::Key::Delete, egui::Key::Backspace] {
+            let (mut h, n) = spline_harness();
+            let before = eps(&h, n);
+            select_point(&mut h, before[1]);
+            h.key(key);
+            assert_eq!(eps(&h, n), [before[0], before[2]]);
+            h.key(egui::Key::Delete);
+            assert!(!h.ctx.input(|i| h.keys.pressed(i, Command::Delete)), "kein Entf für das ganze Objekt");
+            assert_eq!(eps(&h, n).len(), 2);
+            assert_eq!(h.o.map.selection.primary(), Some(n));
+            assert!(h.o.map.undo());
+            assert_eq!(eps(&h, n), before);
+            assert!(!h.o.map.can_undo());
+        }
+    }
+
+    #[test]
+    fn spline_delete_blue_point_leaves_other_cvs_unchanged() {
+        let (mut h, n) = spline_harness();
+        let mut points = vec![[0.0, 0.0, 0.0], [3.0, 0.0, 5.0], [6.0, 0.0, 2.0], [10.0, 0.0, 0.0]];
+        h.o.map.set_spline_points(n, points.clone()).unwrap();
+        h.o.map.clear_history();
+        select_point(&mut h, Vec3::from(points.remove(1)));
+        h.key(egui::Key::Delete);
+        assert_eq!(h.o.map.spline(n).unwrap().points, points);
     }
 
     #[test]
