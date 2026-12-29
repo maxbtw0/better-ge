@@ -24,6 +24,20 @@ CodeInjections herum bereitstellt, belegt an den Shader-Dateien:
   `cShared5` Nässe. `instance.visibility` ist das Ergebnis der Wetter-/Tageszeitbedingung der Node.
 - **[V]** `alphaForceMode="use"` schneidet immer aus. **[H]** Wirkung von `ignore`.
 
+### Ablauf des Basisshaders (Verhalten der Engine 10.0.14, eigene Umsetzung in `base.gsl`)
+
+- Reihenfolge der Einfügepunkte: gemeinsame Variablen → Parallax → Normale → Grundfarbe → Glanz → Klarlack → Nässe →
+  Verdeckung → Materialwerte → Alpha → Licht → Leuchten → Umgebung. Im Vertex-Shader: Welt → Bildschirm → Normalen.
+  Test `insertion_points_follow_engine_order`, dazu 23 Abhängigkeiten aus den Basegame-Shadern
+  (`base_shader_order_matches_data_flow`).
+- `facing` = 1 − N·V (0 frontal, 1 am Rand). `getFresnel` potenziert `facing` direkt.
+- Nässe: Startwert −1 (= nicht gesetzt). Porosität ohne Angabe = Rauheit. Abdunkelung höchstens auf 25 %, Metall gar nicht.
+  Dichte Flächen werden glatter als poröse, rauer als trocken wird nichts.
+- Klarlack: F0 0,04, nimmt der Basisschicht beim Ein- und Austritt Licht weg (Quadrat). Im Umgebungslicht einmal.
+- Parallax: Bump-Tiefe · 0,035 · 2 als UV-Weg, 6 bis 24 Schritte je nach Blickwinkel, danach Halbierung. Bezugshöhe 0,5.
+- Durchsichtig: Alpha dämpft Streulicht zwischen `ALPHA_FS` und `POST_ALPHA_FS`. Was `EMISSIVE_FS` schreibt, wird nicht
+  mehr gedämpft.
+
 ## Placeable-Shader zur Laufzeit
 
 **[V] Varianten und Materialdaten.** `cargo test -p app placeable_ -- --nocapture` durchläuft die
@@ -51,8 +65,7 @@ und liest HDR-Pixel zurück. Er prüft auf ungültige Zahlen und auf eine sichtb
 | Bedienung | **Ansicht → Placeable-Vorschau** enthält Wetterregler und Diagnoseansichten. Für flüssige Animation **Kontinuierlich rendern** aktivieren. **Ansicht → Texturen und Shader neu laden** setzt die Caches auch für Referenzmaterialien zurück. |
 
 **[H] Grenzen.** Engine-Eingaben, Projektionen, Fragment- und Vertex-Verknüpfungen werden teilweise durch
-Rust und WGSL bereitgestellt. Die Vorschau verwendet eine Schlick-Näherung für `getFresnel`, den Betrag
-von N·V für `facing`, eine feste Windrichtung, einfachen Parallax-Versatz, eine geschätzte Terrainrauheit
+Rust und WGSL bereitgestellt. Die Vorschau verwendet eine feste Windrichtung, eine geschätzte Terrainrauheit
 und Nässe ohne Regenabschattung. Der Editor hat keinen Bewegungsvektor-Pass oder vollständiges Skinning.
 Die Regler beeinflussen Placeables, andere Shader behalten ihre eigenen Wetterregeln.
 Neue Syntax in übersetzten Blöcken kann zur Standardvorschau mit Logmeldung führen. Änderungen an manuell

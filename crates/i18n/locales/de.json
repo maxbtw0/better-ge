@@ -886,7 +886,6 @@
  "Curve {}: {e}, not applied": "Kurve {}: {e}, nicht übernommen",
  "Curves and NURBS are not imported": "Kurven und NURBS werden nicht übernommen",
  "Custom": "Eigene",
- "Custom alpha threshold": "Angepasste Alpha-Schwelle",
  "Custom fog": "Eigener Nebel",
  "Custom lighting": "Eigene Beleuchtung",
  "Custom scripts (Lua)": "Eigene Skripte (Lua)",

@@ -1,7 +1,7 @@
 // Engine-Teil der allgemeinen GSL-Übersetzung (render::gslc): Werte und Funktionen, die shaders/base.gsl und
 // gslc/host.rs mit dem Präfix `bg` ansprechen. Formeln der Beleuchtung nach data/shaders/baseShader.ogsfx (Maya-Vorschau
 // des Basegames): GGX ohne 1/π, Schlick-Sichtbarkeit, Fresnel mit fresnelStrength, specularColor = 0,04 bzw. Grundfarbe
-// (Metall). Klarlack als zweite GGX-Schicht mit F0 = 0,04 [Hypothese, der Engine-Code ist nicht veröffentlicht].
+// (Metall). Klarlack als zweite GGX-Schicht mit F0 = 0,04, die beim Ein- und Austritt Licht wegnimmt.
 //
 // GSL-Texturkoordinaten haben V nach oben (wie die .i3d.shapes); jeder Texturzugriff spiegelt V. Positionen sind wie in
 // der Engine relativ zur Kamera.
@@ -20,6 +20,7 @@ struct GslSurf {
     coat: f32,
     coat_rough: f32,
     coat_n: vec3f,
+    coat_spec: vec3f,
 };
 
 // Werte der Debug-Ansichten
@@ -253,18 +254,20 @@ fn gsl_dots(n: vec3f, v: vec3f, l: vec3f) -> vec4f {
 }
 
 // Klarlack-Schicht für eine Lichtrichtung: (Dämpfung der Basisschicht, spiegelnder Anteil).
-fn gsl_coat(l: vec3f) -> vec2f {
+fn gsl_coat(l: vec3f) -> vec3f {
     if gsl_s.coat <= 0.0 {
-        return vec2f(1.0, 0.0);
+        return vec3f(1.0, 0.0, 0.0);
     }
     let d = gsl_dots(gsl_s.coat_n, gsl_s.v, l);
-    let fc = gsl_fresnel_spec(vec3f(0.04), d.w, 1.0).x * gsl_s.coat;
-    return vec2f(1.0 - fc, gsl_ggx(gsl_s.coat_rough, d.y) * gsl_vis(gsl_s.coat_rough, d.x, d.z) * fc * d.x);
+    // Was der Lack spiegelt, fehlt der Basisschicht zweimal: beim Eintritt und beim Austritt.
+    let through = 1.0 - gsl_fresnel_spec(gsl_s.coat_spec, d.w, gsl_s.fresnel).x;
+    return vec3f(mix(1.0, through * through, gsl_s.coat),
+        gsl_specular(gsl_s.coat_spec, gsl_s.coat_rough, gsl_s.fresnel, d.x, d.y, d.z, d.w).x * gsl_s.coat * d.x, 0.0);
 }
 
 // Oberfläche nach allen Einfügepunkten: gestreute und spiegelnde Farbe (ohne bzw. mit Metallanteil)
 fn gsl_surface(n: vec3f, v: vec3f, diffuse: vec3f, spec: vec3f, rough: f32, fresnel: f32, diff_scale: f32, spec_scale: f32,
-    coat: f32, coat_rough: f32, coat_n: vec3f) {
+    coat: f32, coat_rough: f32, coat_n: vec3f, coat_spec: vec3f) {
     gsl_s.n = n;
     gsl_s.v = v;
     gsl_s.albedo = diffuse + max(spec - vec3f(0.04), vec3f(0.0));
@@ -280,6 +283,7 @@ fn gsl_surface(n: vec3f, v: vec3f, diffuse: vec3f, spec: vec3f, rough: f32, fres
     gsl_s.coat = saturate(coat);
     gsl_s.coat_rough = clamp(coat_rough, 0.04, 1.0);
     gsl_s.coat_n = normalize(coat_n + vec3f(1e-9));
+    gsl_s.coat_spec = coat_spec;
 }
 
 fn gsl_surface_diffuse() -> vec3f {
@@ -324,7 +328,7 @@ fn gsl_light(l: vec3f, atten: f32, flags: vec2f) -> vec3f {
     let coat = gsl_coat(l);
     let base = s.diffuse * (vec3f(1.0) - s.spec) * (atten * d.x * s.diff_scale * flags.x)
         + gsl_specular(s.spec, s.rough, s.fresnel, d.x, d.y, d.z, d.w) * (atten * d.x * s.spec_scale * flags.y);
-    return base * coat.x + vec3f(coat.y * atten * flags.y);
+    return base * coat.x + vec3f(coat.y * atten * s.spec_scale * flags.y);
 }
 
 fn gsl_lighting(p: vec3f) -> vec3f {
@@ -341,10 +345,13 @@ fn gsl_lighting(p: vec3f) -> vec3f {
     return c;
 }
 
-// Spiegelnder Anteil, den der Klarlack der Basisschicht wegnimmt
+// Anteil des Umgebungslichts, den der Klarlack spiegelt und der der Basisschicht fehlt
 fn gsl_coat_ambient() -> f32 {
-    let cv = saturate(abs(dot(gsl_s.coat_n, gsl_s.v)) + 0.00001);
-    return select(0.0, gsl_fresnel_spec(vec3f(0.04), cv, 1.0).x * gsl_s.coat, gsl_s.coat > 0.0);
+    if gsl_s.coat <= 0.0 {
+        return 0.0;
+    }
+    let ndv = saturate(abs(dot(gsl_s.n, gsl_s.v)) + 0.00001);
+    return env_brdf(gsl_s.coat_spec, gsl_s.coat_rough, ndv).x * gsl_s.coat;
 }
 
 // Umgebungsbild, gestreut und gespiegelt mit Verdeckung und Klarlack.
@@ -356,14 +363,11 @@ fn gsl_ambient_diffuse(ao: f32) -> vec3f {
 fn gsl_ambient_specular(occlusion: f32) -> vec3f {
     let s = gsl_s;
     let ao = saturate(occlusion);
-    let ndv = saturate(abs(dot(s.n, s.v)) + 0.00001);
-    let spec_occ = specular_occlusion(ndv, ao, s.rough);
-    let fc = gsl_coat_ambient();
-    var c = env_specular(s.spec, s.n, s.v, s.rough) * spec_occ * s.spec_scale * (1.0 - fc);
+    var c = env_specular(s.spec, s.n, s.v, s.rough) * (1.0 - gsl_coat_ambient());
     if s.coat > 0.0 {
-        c += env_reflection(reflect(-s.v, s.coat_n), s.coat_rough) * fc * spec_occ;
+        c += env_specular(s.coat_spec, s.coat_n, s.v, s.coat_rough) * s.coat;
     }
-    return c * cam.material_options.w;
+    return c * (specular_occlusion(saturate(dot(s.n, s.v)), ao, s.rough) * s.spec_scale * cam.material_options.w);
 }
 
 fn gsl_sky_reflection(n: vec3f, v: vec3f) -> vec3f {

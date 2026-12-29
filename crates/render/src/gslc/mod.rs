@@ -68,15 +68,13 @@ const BASE: &str = include_str!("../shaders/base.gsl");
 
 /// Einfügepunkte ohne sichtbare Wirkung im Editor (Bewegungsvektoren, Bildschirmraum-Spiegelungen der Engine,
 /// Mip-Debug, Abtaststufen des Occlusion Mappings, LOD-Überblendung).
-const SILENT: [&str; 13] = [
+const SILENT: [&str; 11] = [
     "GET_PREV_POSITION_VS",
     "VS_SHADING_RATE",
     "CALC_SHOW_MIP_LEVELS_FS",
     "GET_ENV_MAP_COLOR_FS",
     "GET_MOTION_VECTOR_AND_BLEND_FACTOR_FS",
     "GET_DISTANCE_BLEND_INVERSE_ALPHA_FS",
-    "GET_BUMP_HEIGHT_AT_WITH_GRAD_FS",
-    "GET_BUMP_HEIGHT_TEXTURE_SIZE_FS",
     "SCREEN_SPACE_REFLECTIONS_CLEAR_COAT_THRESHOLD",
     "SCREEN_SPACE_REFLECTIONS_CLEAR_COAT_EXPORT",
     "SCREEN_SPACE_REFLECTIONS_BASE_LAYER_EXPORT",
@@ -88,7 +86,6 @@ const SILENT: [&str; 13] = [
 fn describe(position: &str) -> String {
     let what = match position {
         "GET_REFRACTION_COLOR_TEX_FS" | "GET_REFRACTION_COLOR_FS" => t!("Refraction of the background"),
-        "MODIFY_ALPHA_CLIP_FS" => t!("Custom alpha threshold"),
         "GET_FOG_COLOR_FS" => t!("Custom fog"),
         "GET_LIGHTING_FS" => t!("Custom lighting"),
         _ => return t!("Insertion point {position}"),
@@ -463,8 +460,8 @@ pub fn compile(
         for f in em.used_fields("ObjectParameters", is_vertex) {
             if f.name == "smp" {
                 for g in em.used_fields("SharedMaterialParameters", is_vertex) {
-                    // Wie bisher bei placeableShader: Bump-Tiefe des Materials [H]
-                    object += &format!("    o.f_smp.f_{} = m.pbr.w * 0.0125;\n", g.name);
+                    // Bump-Tiefe des Materials mal Umrechnungsfaktor der Engine
+                    object += &format!("    o.f_smp.f_{} = m.pbr.w * 0.035;\n", g.name);
                 }
                 continue;
             }

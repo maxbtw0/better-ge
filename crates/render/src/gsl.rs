@@ -726,9 +726,22 @@ impl Compiler<'_> {
                 let eye = normalize(cam.position.xyz-in.world_pos);
                 let tangent = normalize(in.tangent.xyz + vec3f(1e-8));
                 let bitangent = cross(normalize(in.normal),tangent)*in.tangent.w;
-                let ray = vec2f(dot(eye,tangent),dot(eye,bitangent))/max(0.2,abs(dot(eye,normalize(in.normal))));
-                let h = gsl_ID_fixDDSCompressionHeightMap(sample_tex({id},uv,ddx,ddy).x);
-                uv += ray*(h-0.5)*mat.pbr.w*0.025;
+                let front = saturate(abs(dot(eye,normalize(in.normal))));
+                // Wie bgParallaxHit in base.gsl: Höhe 1 bis 0 in groben Schritten, danach Halbierung.
+                let ray = vec2f(dot(eye,tangent),dot(eye,bitangent))*(mat.pbr.w*0.07/(front+0.3));
+                let steps = mix(24.0,6.0,front);
+                var above = 1.0;
+                var below = 1.0;
+                for (var i = 0u; i <= 24u; i++) {{
+                    below = max(1.0-f32(i)/steps,0.0);
+                    if gsl_ID_fixDDSCompressionHeightMap(sample_tex({id},uv+ray*(below-0.5),ddx,ddy).x) >= below {{break;}}
+                    above = below;
+                }}
+                for (var i = 0u; i < 5u; i++) {{
+                    let middle = 0.5*(above+below);
+                    if gsl_ID_fixDDSCompressionHeightMap(sample_tex({id},uv+ray*(middle-0.5),ddx,ddy).x) < middle {{above = middle;}} else {{below = middle;}}
+                }}
+                uv += ray*(below-0.5);
             }}");
         }
         self.emit("START_FS", pre);
@@ -818,9 +831,11 @@ impl Compiler<'_> {
             let porosity = self.param("porosityBySmoothness")?;
             diffuse += &format!(
                 "if wet>0.0 {{
-                let absorption = saturate({porosity}.x + roughness*{porosity}.y*(1.0-gSnowMask));
-                diffuseColor *= 1.0-wet*absorption;
-                roughness = saturate(roughness-wet*{shine});
+                // Wie bgWetDiffuse und bgWetRoughness in base.gsl
+                let porosity = {porosity}.x + roughness*{porosity}.y*(1.0-gSnowMask);
+                diffuseColor *= 1.0-0.75*wet*(1.0-metalness)*saturate(porosity);
+                let film = mix(0.1,0.4,porosity)+mix(-0.4,0.4,roughness*(1.0-{shine}));
+                roughness = mix(roughness,min(max(film,0.1),roughness),wet);
             }}"
             );
         }

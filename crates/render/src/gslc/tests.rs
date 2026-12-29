@@ -368,18 +368,24 @@ fn basegame_programs_convert_to_hlsl() {
     }
 }
 
+/// Basisshader mit einheitlichen Zeilenenden: Git liefert die Datei unter Windows mit CRLF aus.
+fn base_text() -> String {
+    BASE.replace("\r\n", "\n")
+}
+
 /// Stelle eines Einfügepunkts im Ablauf von `bgFragment`; liegt er in einer Funktion, zählt deren Aufruf.
 fn fragment_order(position: &str) -> Option<usize> {
-    let start = BASE.find("float4 bgFragment(")?;
-    let body = &BASE[start..start + BASE[start..].find("\n}")?];
+    let base = base_text();
+    let start = base.find("float4 bgFragment(")?;
+    let body = &base[start..start + base[start..].find("\n}")?];
     let inject = format!("@inject {position}\n");
     if let Some(at) = body.find(&inject) {
         return Some(at);
     }
-    let at = BASE.find(&inject)?;
-    let head = BASE[..at].rfind("\n{")?;
-    let line = BASE[..BASE[..head].rfind('(')?].rfind('\n')?;
-    let name = BASE[line..].split('(').next()?.split_whitespace().last()?.to_string();
+    let at = base.find(&inject)?;
+    let head = base[..at].rfind("\n{")?;
+    let line = base[..base[..head].rfind('(')?].rfind('\n')?;
+    let name = base[line..].split('(').next()?.split_whitespace().last()?.to_string();
     body.find(&format!("{name}("))
 }
 
@@ -432,5 +438,49 @@ fn base_shader_order_matches_data_flow() {
         .collect();
     let known = pairs.keys().filter(|(a, b)| fragment_order(a).is_some() && fragment_order(b).is_some()).count();
     eprintln!("{known} von {} Abhängigkeiten geprüft", pairs.len());
+    assert!(known > 15, "nur {known} Abhängigkeiten im Basisshader gefunden");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Reihenfolge der Einfügepunkte in der Engine (Verhalten von GE 10.0.14). Weicht der Basisshader ab, sieht ein
+/// Shader an einer Stelle Werte, die er dort noch nicht oder nicht mehr sehen dürfte.
+#[test]
+fn insertion_points_follow_engine_order() {
+    const FRAGMENT: [&str; 17] = [
+        "START_FS",
+        "SHARED_VARIABLES_FS",
+        "BEFORE_PARALLAX_MAPPING_FS",
+        "PARALLAX_MAPPING_FS",
+        "GET_NORMAL_FS",
+        "POST_DIFFUSE_COLOR_FS",
+        "POST_GLOSS_COLOR_FS",
+        "POST_CLEAR_COAT_FS",
+        "POST_WETNESS_FS",
+        "GET_ADJUSTED_WET_ROUGHNESS_FS",
+        "POST_AMBIENT_OCCLUSION_FS",
+        "POST_MATERIAL_PROPERTIES_FS",
+        "ALPHA_FS",
+        "POST_ALPHA_FS",
+        "POST_LIGHTING_FS",
+        "EMISSIVE_FS",
+        "FINAL_POS_FS",
+    ];
+    let at: Vec<(&str, Option<usize>)> = FRAGMENT.iter().map(|p| (*p, fragment_order(p))).collect();
+    for w in at.windows(2) {
+        assert!(w[0].1.is_some() && w[0].1 < w[1].1, "{} muss vor {} stehen: {at:?}", w[0].0, w[1].0);
+    }
+    let base = base_text();
+    let vertex = &base[base.find("VS_OUTPUT bgVertex(").unwrap()..];
+    let at = ["START_VS", "START_POS_VS", "POST_GET_WORLD_POSE_VS", "POST_GET_POSE_VS", "POST_GET_NORMALS_VS", "POST_SET_TEXCOORDS_VS", "VS_END"]
+        .map(|p| (p, vertex.find(&format!("@inject {p}\n"))));
+    for w in at.windows(2) {
+        assert!(w[0].1.is_some() && w[0].1 < w[1].1, "{} muss vor {} stehen: {at:?}", w[0].0, w[1].0);
+    }
+}
+
+/// `facing` ist 0 bei frontaler Ansicht und 1 am Rand. Abgas- und Staubshader rechnen mit `1 - facing`.
+#[test]
+fn facing_is_zero_when_looking_straight_at_the_surface() {
+    assert!(base_text().contains("float facing = 1.0 - saturate(dot(normal, viewDir));"));
+    assert!(base_text().contains("return bias + (1.0 - bias) * pow(facing, power);"));
 }

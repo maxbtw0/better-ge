@@ -1,10 +1,11 @@
 // Basisshader der GSL-Übersetzung (render::gslc), selbst in der GIANTS Shader Language geschrieben.
 //
-// Die Engine setzt die CodeInjections einer Shader-XML in ihren eigenen Basisshader ein. Dessen Quelltext ist nicht
-// öffentlich; diese Datei bildet ihn nach. `@inject` fügt Anweisungen ein, `@insert` Felder und Deklarationen, `@stage`
+// Die Engine setzt die CodeInjections einer Shader-XML in ihren eigenen Basisshader ein. Diese Datei bildet dessen
+// Verhalten mit eigenem Code nach. `@inject` fügt Anweisungen ein, `@insert` Felder und Deklarationen, `@stage`
 // trennt die Abschnitte. Für jeden gefüllten Einfügepunkt ist `HAS_<POSITION>` definiert.
 //
-// Belege für die Reihenfolge:
+// Belege für die Reihenfolge (festgehalten im Test `insertion_points_follow_engine_order`):
+//  * beobachtetes Verhalten der Engine 10.0.14
 //  * Datenfluss aller Basegame-Shader (Test `base_shader_order_matches_data_flow`)
 //  * Kommentare in buildingShader.xml: Normale direkt nach PARALLAX_MAPPING_FS, Porosität aus Rauheit und Steigung
 //  * baseShader.ogsfx (Maya-Vorschau): Lichtformeln, vormultipliziertes Alpha
@@ -59,6 +60,15 @@
 #if !defined(HEIGHT_MAP_LAYER)
     #define HEIGHT_MAP_LAYER 0
 #endif
+#if !defined(HEIGHT_MAP_TEXCOORDS)
+    #define HEIGHT_MAP_TEXCOORDS NORMAL_MAP_TEXCOORDS
+#endif
+#if !defined(PARALLAX_MAPPING_REFERENCE_PLANE)
+    #define PARALLAX_MAPPING_REFERENCE_PLANE 0.5
+#endif
+#if !defined(PARALLAX_MAPPING_HEIGHT_TO_UV)
+    #define PARALLAX_MAPPING_HEIGHT_TO_UV (object.smp.cParallaxValue * 2)
+#endif
 
 // Lichtquellen einzeln im Shader statt gemeinsam in gsl_host.wgsl
 #if defined(HAS_GET_LIGHTING_POST_SHADING_ANGLES_FS) || defined(HAS_GET_SPECULAR_SHADING_FS) || defined(HAS_POST_GET_SPECULAR_SHADING_FS) || defined(HAS_POST_GET_LIGHTING_FS)
@@ -106,7 +116,9 @@ struct FS_INPUT
 
 struct FS_GLOBALS
 {
-    float bgUnused;
+    // Ableitungen vor dem Parallax: danach springt die UV an verdeckten Kanten und die Mip-Wahl flimmert.
+    float2 defaultTexCoordsDDX;
+    float2 defaultTexCoordsDDY;
     @insert FS_GLOBALS
 };
 
@@ -217,16 +229,17 @@ VS_OUTPUT bgVertex(VS_INPUT In, PerInstanceParameters instance, ObjectParameters
     @inject FILL_VERTEX_INPUT_VS
     float3 position = getPosition(In, instance, object);
     float3 prevPosition = position;
+    @inject START_POS_VS
     float3 worldPosition = mul(instance.modelMatrix, float4(position, 1));
     float3 prevWorldPosition = worldPosition;
     float3 worldNormal = bgNormalize(mul((float3x3)instance.modelMatrix, getNormal(In, instance, object)));
     float3 worldTangent = bgNormalize(mul((float3x3)instance.modelMatrix, getTangent(In, instance, object)));
     float3 worldBitangent = bgNormalize(mul((float3x3)instance.modelMatrix, getBitangent(In, instance, object)));
-    @inject POST_GET_NORMALS_VS
     @inject POST_GET_WORLD_POSE_VS
     float4 projPosition = bgProject(worldPosition);
     float3 viewPosition = mul(float3x3(viewMatrix), worldPosition);
     @inject POST_GET_POSE_VS
+    @inject POST_GET_NORMALS_VS
     float3 viewDir = -worldPosition;
     Out.position = projPosition;
     Out.worldPosition = worldPosition;
@@ -283,26 +296,56 @@ float getRainOcclusionFactorMinHeight(float3 worldPosition)
     return 1.0;
 }
 
-// Detailnormale einer entlang einer Achse projizierten Textur auf die Flächennormale setzen. [H]
+// Detailnormale einer entlang einer Achse projizierten Textur in den Raum der Fläche drehen. Die Tangente halbiert den
+// Winkelfehler zwischen den beiden projizierten Achsen, damit keine Richtung bevorzugt wird. Alle anderen Projektionen
+// tauschen die Achsen so, dass dieselbe Rechnung gilt.
+float3 bgProjectedNormal(float3 n, float3 t)
+{
+    float3 middle = float3(n.y, -n.x - n.z, n.y);
+    float3 tangent = normalize(middle + cross(n, middle));
+    float3 bitangent = cross(tangent, n);
+    return normalize(tangent * t.x + bitangent * t.y + n * t.z);
+}
+
 float3 getWorldspaceNormalForXZProjection(float3 n, float3 t)
 {
-    return normalize(float3(t.x + n.x, abs(t.z) * n.y, t.y + n.z));
+    return bgProjectedNormal(n, t);
 }
 
 float3 getWorldspaceNormalForXYProjection(float3 n, float3 t)
 {
-    return normalize(float3(t.x + n.x, t.y + n.y, abs(t.z) * n.z));
+    float3 r = bgProjectedNormal(float3(n.x, -n.z, n.y), t);
+    return float3(r.x, r.z, -r.y);
 }
 
 float3 getWorldspaceNormalForZYProjection(float3 n, float3 t)
 {
-    return normalize(float3(abs(t.z) * n.x, t.y + n.y, t.x + n.z));
+    float3 r = bgProjectedNormal(float3(n.z, n.x, n.y), t);
+    return float3(r.y, r.z, r.x);
 }
 
-// Randaufhellung aus |N·V|, Grundwert und Exponent, nach Schlick. [H]
+float3 getWorldspaceNormalForZXProjection(float3 n, float3 t)
+{
+    float3 r = bgProjectedNormal(float3(n.z, -n.y, n.x), t);
+    return float3(r.z, -r.y, r.x);
+}
+
+float3 getWorldspaceNormalForYXProjection(float3 n, float3 t)
+{
+    float3 r = bgProjectedNormal(float3(n.y, n.z, n.x), t);
+    return float3(r.z, r.x, r.y);
+}
+
+float3 getWorldspaceNormalForYZProjection(float3 n, float3 t)
+{
+    float3 r = bgProjectedNormal(float3(n.y, -n.x, n.z), t);
+    return float3(-r.y, r.x, r.z);
+}
+
+// Randaufhellung. `facing` ist 0 bei frontaler Ansicht und 1 am Rand.
 float getFresnel(float facing, float bias, float power)
 {
-    return bias + (1.0 - bias) * pow(1.0 - saturate(facing), power);
+    return bias + (1.0 - bias) * pow(facing, power);
 }
 
 float getClampedNdotV(float NdotV)
@@ -362,6 +405,73 @@ float3 bgGetReflectionColor(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParamet
 }
 #endif
 
+#if defined(HAS_GET_ADJUSTED_WET_DIFFUSE_COLOR_FS) || defined(HAS_POST_WETNESS_FS)
+// Poröse Flächen saugen Wasser auf und werden dunkler, höchstens auf ein Viertel. Metall bleibt gleich.
+float3 bgWetDiffuse(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object,
+    float3 diffuse, float metalness, float porosity, float wetness)
+{
+    @inject GET_ADJUSTED_WET_DIFFUSE_COLOR_FS
+    return diffuse * (1.0 - 0.75 * wetness * (1.0 - metalness) * saturate(porosity));
+}
+
+// Auf dichten Flächen steht mehr Wasser, sie werden glatter. Rauer als trocken wird nichts.
+float bgWetRoughness(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object,
+    float roughness, float metalness, float porosity, float wetness)
+{
+    float wetShininess = 0.2;
+    @inject GET_ADJUSTED_WET_ROUGHNESS_FS
+    float film = lerp(0.1, 0.4, porosity) + lerp(-0.4, 0.4, roughness * (1.0 - wetShininess));
+    return lerp(roughness, min(max(film, 0.1), roughness), wetness);
+}
+#endif
+
+#if defined(HAS_GET_BUMP_HEIGHT_AT_WITH_GRAD_FS)
+float getBumpHeightAtWithGrad(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object,
+    float2 uv, int layer, float2 gradX, float2 gradY)
+{
+    @inject GET_BUMP_HEIGHT_AT_WITH_GRAD_FS
+    return 0.5;
+}
+
+uint2 getBumpHeightTextureSize(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object)
+{
+    @inject GET_BUMP_HEIGHT_TEXTURE_SIZE_FS
+    return uint2(1, 1);
+}
+
+// Schnittpunkt des Sehstrahls mit dem Relief: grobe Schritte von oben nach unten, danach Halbierung.
+// `range` = UV-Weg über die ganze Tiefe. Ergebnis: UV und Höhe.
+float3 bgParallaxHit(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object,
+    float2 uv, int layer, float2 gradX, float2 gradY, float2 range, float steps)
+{
+    float2 top = uv - PARALLAX_MAPPING_REFERENCE_PLANE * range;
+    float above = 1.0;
+    float below = 1.0;
+    for (int i = 0; i <= 24; i++)
+    {
+        below = max(1.0 - float(i) / steps, 0.0);
+        if (getBumpHeightAtWithGrad(In, globals, instance, object, top + (1.0 - below) * range, layer, gradX, gradY) >= below)
+        {
+            break;
+        }
+        above = below;
+    }
+    for (int j = 0; j < 5; j++)
+    {
+        float middle = 0.5 * (above + below);
+        if (getBumpHeightAtWithGrad(In, globals, instance, object, top + (1.0 - middle) * range, layer, gradX, gradY) < middle)
+        {
+            above = middle;
+        }
+        else
+        {
+            below = middle;
+        }
+    }
+    return float3(top + (1.0 - below) * range, below);
+}
+#endif
+
 #if defined(HAS_GET_BUMP_HEIGHT_AT_FS)
 float getBumpHeightAt(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object, float2 uv, int layer)
 {
@@ -403,6 +513,18 @@ float3 bgGetNormal(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& inst
 #endif
 }
 
+// Eigene Schwelle des Shaders, umgerechnet auf die übliche von 0,5.
+float bgAlphaClip(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object, float alphaValue)
+{
+    float alphaClipLevel = 0.5;
+#if defined(HAS_MODIFY_ALPHA_CLIP_FS)
+    @inject MODIFY_ALPHA_CLIP_FS
+    return alphaValue - alphaClipLevel + 0.5;
+#else
+    return alphaValue;
+#endif
+}
+
 void doAlphaMask(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object, float alphaValue)
 {
     @inject DO_ALPHA_MASK_FS
@@ -412,7 +534,7 @@ void doAlphaMask(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instan
 void doAlphaTest(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object, float alphaValue)
 {
     @inject DO_ALPHA_TEST_FS
-    doAlphaMask(In, globals, instance, object, alphaValue);
+    doAlphaMask(In, globals, instance, object, bgAlphaClip(In, globals, instance, object, alphaValue));
 }
 
 float4 bgFragment(FS_INPUT In, PerInstanceParameters instance, ObjectParameters object)
@@ -427,20 +549,38 @@ float4 bgFragment(FS_INPUT In, PerInstanceParameters instance, ObjectParameters 
         In.vs.worldNormal);
     @inject START_FS
 
-    // Parallax: Formel aus vertexPaintShader.xml (PARALLAX_MAPPING_FS), ein Schritt statt Occlusion Mapping [H]
+    globals.defaultTexCoordsDDX = ddx(In.vs.defaultTexCoords);
+    globals.defaultTexCoordsDDY = ddy(In.vs.defaultTexCoords);
+    @inject SHARED_VARIABLES_FS
+
     float3 tangentSpaceViewDir = normalize(mul(worldToTangentSpaceMat, viewDir));
+    float2 parallaxMappingUVDir = tangentSpaceViewDir.xy;
+    bool disableParallaxMappingCalculations = false;
     float parallaxHeight = 0.5;
     float bgParallax = 0.0;
-    float bgWetness = 0.0;
-    float bgPorosity = -1.0;
     @inject BEFORE_PARALLAX_MAPPING_FS
-#if defined(PARALLAX_MAP) && defined(HAS_GET_BUMP_HEIGHT_AT_FS)
+#if defined(PARALLAX_MAP) && defined(HAS_GET_BUMP_HEIGHT_AT_WITH_GRAD_FS) && defined(PARALLAX_OCCLUSION_MAPPING)
     bgParallax = 1.0;
-    parallaxHeight = getBumpHeightAt(In, globals, instance, object, ALBEDO_MAP_TEXCOORDS, HEIGHT_MAP_LAYER);
-    In.vs.defaultTexCoords += bgNormalMaps() * tangentSpaceViewDir.xy * (parallaxHeight * object.smp.cParallaxValue * 2 - object.smp.cParallaxValue);
+    if (bgNormalMaps() && !disableParallaxMappingCalculations)
+    {
+        float bgFront = saturate(abs(tangentSpaceViewDir.z));
+        float2 bgRange = parallaxMappingUVDir * (-PARALLAX_MAPPING_HEIGHT_TO_UV / (bgFront + 0.3));
+#if defined(PARALLAX_MAPPING_NON_SQUARE_TEXTURE)
+        float2 bgSize = float2(getBumpHeightTextureSize(In, globals, instance, object));
+        bgRange.y *= bgSize.x / bgSize.y;
+#endif
+        float3 bgHit = bgParallaxHit(In, globals, instance, object, HEIGHT_MAP_TEXCOORDS, HEIGHT_MAP_LAYER,
+            globals.defaultTexCoordsDDX, globals.defaultTexCoordsDDY, bgRange, lerp(24.0, 6.0, bgFront));
+        In.vs.defaultTexCoords = bgHit.xy;
+        parallaxHeight = bgHit.z;
+    }
+#elif defined(PARALLAX_MAP) && defined(HAS_GET_BUMP_HEIGHT_AT_FS)
+    bgParallax = 1.0;
+    parallaxHeight = getBumpHeightAt(In, globals, instance, object, HEIGHT_MAP_TEXCOORDS, HEIGHT_MAP_LAYER);
+    In.vs.defaultTexCoords += bgNormalMaps() * parallaxMappingUVDir
+        * ((parallaxHeight - (1.0 - PARALLAX_MAPPING_REFERENCE_PLANE)) * PARALLAX_MAPPING_HEIGHT_TO_UV);
 #endif
     @inject PARALLAX_MAPPING_FS
-    @inject SHARED_VARIABLES_FS
 
     float3 tangentSpaceNormal = float3(0, 0, 1);
 #if defined(NORMAL_MAP)
@@ -449,7 +589,7 @@ float4 bgFragment(FS_INPUT In, PerInstanceParameters instance, ObjectParameters 
     tangentSpaceNormal = bgNormalMaps() ? tangentSpaceNormal : float3(0, 0, 1);
 #endif
     float3 normal = bgGetNormal(In, globals, instance, object, tangentSpaceNormal);
-    float facing = saturate(dot(normal, viewDir));
+    float facing = 1.0 - saturate(dot(normal, viewDir));
 
 #if defined(ALBEDO_MAP_TYPE) && defined(ALBEDO_MAP)
     float4 bgBase = tex2DSample(baseMap, ALBEDO_MAP_SAMPLER, ALBEDO_MAP_TEXCOORDS, ALBEDO_MAP_LAYER);
@@ -482,24 +622,34 @@ float4 bgFragment(FS_INPUT In, PerInstanceParameters instance, ObjectParameters 
     float metalness = pbrMapValues.z;
     @inject POST_GLOSS_COLOR_FS
 
-#if defined(HAS_POST_WETNESS_FS)
-    float wetness = 0.0;
+    float clearCoat = 0.0;
+    float clearCoatRoughness = 0.5;
+    float3 clearCoatSpecularColor = float3(0.04, 0.04, 0.04);
+    float3 clearCoatNormal = normal;
+    @inject POST_CLEAR_COAT_FS
+
+    // -1 = vom Shader nicht gesetzt; die Porosität folgt dann aus der Rauheit.
+    float wetness = -1.0;
     float porosity = -1.0;
-    float porosityAtZeroRoughness = 0.25;
-    float porosityRoughnessSlope = 0.15;
-    float wetShininess = 0.2;
+#if defined(HAS_POST_WETNESS_FS)
+    float porosityAtZeroRoughness = 0.0;
+    float porosityRoughnessSlope = 1.0;
     @inject POST_WETNESS_FS
-    @inject GET_ADJUSTED_WET_ROUGHNESS_FS
-    bgWetness = wetness;
-    bgPorosity = porosity;
-    if (porosity < 0.0)
+    if (porosity == -1.0)
     {
         porosity = porosityAtZeroRoughness + roughness * porosityRoughnessSlope;
     }
-    // Nasse Oberflächen werden dunkler und glatter. [H]
-    diffuseColor *= 1.0 - wetness * saturate(porosity);
-    roughness = saturate(roughness - wetness * wetShininess);
+    if (wetness > 0.0)
+    {
+        diffuseColor = bgWetDiffuse(In, globals, instance, object, diffuseColor, metalness, porosity, wetness);
+        roughness = bgWetRoughness(In, globals, instance, object, roughness, metalness, porosity, wetness);
+    }
 #endif
+    roughness = max(roughness, 0.04);
+    clearCoatRoughness = max(clearCoatRoughness, 0.04);
+
+    float ambientOcclusion = min(bakedAO, ssao);
+    @inject POST_AMBIENT_OCCLUSION_FS
 
     // Metall spiegelt in der Grundfarbe und streut nicht.
     float bgMetal = saturate(metalness);
@@ -507,15 +657,15 @@ float4 bgFragment(FS_INPUT In, PerInstanceParameters instance, ObjectParameters 
     diffuseColor -= diffuseColor * bgMetal;
     float fresnelStrength = lerp(1.0, 0.3, roughness * roughness * (1.0 - metalness));
     @inject POST_MATERIAL_PROPERTIES_FS
-    float clearCoat = 0.0;
-    float clearCoatRoughness = 0.5;
-    float3 clearCoatNormal = normal;
-    @inject POST_CLEAR_COAT_FS
-
     float reflectingLightingScale = 1.0;
     float translucentLightingScale = 1.0;
-    float refractingLightingScale = 0.0;
+    float refractingLightingScale = 1.0;
     @inject ALPHA_FS
+#if defined(ALPHA_BLENDED)
+    // Vormultipliziertes Alpha: Der durchsichtige Anteil streut kein Licht, Spiegelungen bleiben erhalten.
+    translucentLightingScale *= alpha;
+    refractingLightingScale *= 1.0 - alpha;
+#endif
     @inject POST_ALPHA_FS
 #if !defined(ALPHA_BLENDED)
     if (bgAlphaTested())
@@ -524,23 +674,12 @@ float4 bgFragment(FS_INPUT In, PerInstanceParameters instance, ObjectParameters 
     }
 #endif
 
-#if defined(EMISSIVE_MAP)
-    float3 emissiveColor = tex2DSample(emissiveMap, EMISSIVE_MAP_SAMPLER, EMISSIVE_MAP_TEXCOORDS).rgb;
-#else
-    float3 emissiveColor = float3(0, 0, 0);
-#endif
-    @inject EMISSIVE_FS
-
-#if defined(ALPHA_BLENDED)
-    // Vormultipliziertes Alpha: Der durchsichtige Anteil streut kein Licht, Spiegelungen bleiben erhalten.
-    translucentLightingScale *= alpha;
-#endif
 #if defined(DISABLE_SPECULAR)
     reflectingLightingScale = 0.0;
 #endif
 
     bgSurface(normal, viewDir, diffuseColor, specularColor, roughness, fresnelStrength, translucentLightingScale, reflectingLightingScale,
-        clearCoat, clearCoatRoughness, clearCoatNormal);
+        clearCoat, clearCoatRoughness, clearCoatNormal, clearCoatSpecularColor);
     specularColor = bgSurfaceSpecular();
     diffuseColor = bgSurfaceDiffuse();
 
@@ -562,14 +701,15 @@ float4 bgFragment(FS_INPUT In, PerInstanceParameters instance, ObjectParameters 
                 ShadingAngles shadingAngles;
                 initShadingAngles(shadingAngles, lightDir, viewDir, normal);
                 float diffuseIrradiance = atten * shadingAngles.NdotL;
+                float specularIrradiance = atten * shadingAngles.NdotL;
                 @inject GET_LIGHTING_POST_SHADING_ANGLES_FS
-                float3 diffuseLighting = diffuseColor * (1.0 - specularColor) * (translucentLightingScale * bgFlags.x);
+                float3 bgCoat = bgClearCoat(lightDir);
                 float3 specularShading = getSpecularShading(In, globals, instance, object, shadingAngles, diffuseColor, specularColor, roughness, fresnelStrength);
                 @inject POST_GET_SPECULAR_SHADING_FS
-                float3 specularLighting = specularShading * (reflectingLightingScale * bgFlags.y);
-                float2 bgCoat = bgClearCoat(lightDir);
-                float3 lighting = diffuseIrradiance * diffuseLighting + (atten * shadingAngles.NdotL) * specularLighting;
-                lighting = (lighting * bgCoat.x + bgCoat.y * atten * bgFlags.y) * lightColor;
+                // Beide Anteile enthalten Einstrahlung und Klarlack, wie POST_GET_LIGHTING_FS sie erwartet.
+                float3 diffuseLighting = diffuseColor * (1.0 - specularColor) * (bgCoat.x * diffuseIrradiance * translucentLightingScale * bgFlags.x);
+                float3 specularLighting = (specularShading * (bgCoat.x * specularIrradiance) + bgCoat.yyy * atten) * (reflectingLightingScale * bgFlags.y);
+                float3 lighting = (diffuseLighting + specularLighting) * lightColor;
                 @inject POST_GET_LIGHTING_FS
                 bgTotal += lighting;
             }
@@ -581,12 +721,20 @@ float4 bgFragment(FS_INPUT In, PerInstanceParameters instance, ObjectParameters 
 #endif
     @inject POST_LIGHTING_FS
 
+#if defined(EMISSIVE_MAP)
+    float3 emissiveColor = tex2DSample(emissiveMap, EMISSIVE_MAP_SAMPLER, EMISSIVE_MAP_TEXCOORDS).rgb * translucentLightingScale;
+#else
+    float3 emissiveColor = float3(0, 0, 0);
+#endif
+    // Ab hier skaliert die Engine nicht mehr: Der Shader bestimmt, wie stark Durchsichtiges leuchtet.
+    @inject EMISSIVE_FS
+
     // Umgebungslicht und Spiegelung des Himmels
-    float3 envMapDiffuseColor = bgAmbientDiffuse(bakedAO * ssao);
-    float3 envMapSpecularColor = bgAmbientSpecular(bakedAO * ssao);
+    float3 envMapDiffuseColor = bgAmbientDiffuse(ambientOcclusion);
+    float3 envMapSpecularColor = bgAmbientSpecular(ambientOcclusion);
     @inject POST_GET_ENV_MAP_COLOR_FS
 
-    float4 oColor = float4(lighting + envMapDiffuseColor + envMapSpecularColor + emissiveColor * translucentLightingScale, alpha);
+    float4 oColor = float4(lighting + envMapDiffuseColor + envMapSpecularColor + emissiveColor, alpha);
 #if defined(HAS_GET_REFLECTION_COLOR_FS)
     oColor.xyz = bgGetReflectionColor(In, globals, instance, object, normal, tangentSpaceNormal, viewDir, roughness, fresnelStrength, oColor.xyz);
 #endif
@@ -596,7 +744,7 @@ float4 bgFragment(FS_INPUT In, PerInstanceParameters instance, ObjectParameters 
     oColor.xyz = bgFog(oColor.xyz, In.vs.worldPosition, 0.0);
 #endif
     bgDebugValues(normal, roughness, metalness, bakedAO);
-    bgDebugExtra(bgWetness, bgPorosity, clearCoat, clearCoatRoughness, parallaxHeight * bgParallax, bgParallax);
+    bgDebugExtra(max(wetness, 0.0), porosity, clearCoat, clearCoatRoughness, parallaxHeight * bgParallax, bgParallax);
     @inject FINAL_POS_FS
     // Ansicht -> Debug -> Custom 1/2: Der Code steht in den Shadern selbst hinter diesen Schaltern.
 #if defined(HAS_FINAL_POS_FS)
@@ -631,7 +779,7 @@ void bgShadow(FS_INPUT In, PerInstanceParameters instance, ObjectParameters obje
     @inject START_FS
     @inject SHARED_VARIABLES_FS
     float3 normal = In.vs.worldNormal;
-    float facing = 1.0;
+    float facing = 0.0;
 #if defined(ALBEDO_MAP_TYPE) && defined(ALBEDO_MAP)
     float4 bgBase = tex2DSample(baseMap, ALBEDO_MAP_SAMPLER, ALBEDO_MAP_TEXCOORDS, ALBEDO_MAP_LAYER);
 #elif defined(ALBEDO_MAP)
@@ -652,7 +800,7 @@ void bgShadow(FS_INPUT In, PerInstanceParameters instance, ObjectParameters obje
     @inject POST_DIFFUSE_COLOR_FS
     float reflectingLightingScale = 1.0;
     float translucentLightingScale = 1.0;
-    float refractingLightingScale = 0.0;
+    float refractingLightingScale = 1.0;
     @inject ALPHA_FS
     @inject POST_ALPHA_FS
     doAlphaTest(In, globals, instance, object, alpha);
