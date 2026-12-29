@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fruchtkanäle · mapUS · LS25</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;padding:32px 16px 70px;max-width:1020px;background:#f2f4ee;color:#192f2c;font:16px/1.5 system-ui,sans-serif}
+header,section{margin-bottom:20px}
+h1,h2,p{margin:0 0 10px}
+h1{font-size:clamp(28px,5vw,44px);line-height:1.15;letter-spacing:-.04em}
+h2{font-size:21px}
+small,.hint{color:#49645e;font-size:14px}
+section{padding:clamp(12px,3vw,26px);background:white;border:1px solid #d6dfd8;border-radius:14px}
+button,input,select{font:inherit;color:inherit;background:white;border:1px solid #bfcec7;border-radius:7px;padding:7px 10px}
+button,select{cursor:pointer}
+button:hover{outline:2px solid #398977}
+.controls,.examples{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+label{flex:1;font-size:14px;font-weight:600}
+input,select{display:block;width:100%;margin-top:5px;font-weight:400;font-size:16px}
+.examples{margin:16px 0;font-size:14px}
+.grid{display:grid;grid-template-columns:repeat(11,1fr);gap:clamp(2px,0.6vw,7px);text-align:center}
+.grid span{font-size:14px;font-weight:bold;color:var(--ink);background:var(--bg);border-radius:6px;padding:5px 0}
+.grid button{padding:6px 0;border:none;color:var(--ink);background:var(--bg);font-size:clamp(11px,2vw,14px)}
+.grid b{display:block;font:600 clamp(18px,4vw,27px)/1.6 monospace}
+.grid [aria-pressed=true]{color:white;background:var(--ink)}
+.h{--ink:#945007;--bg:#fcf1da}
+.g{--ink:#126652;--bg:#e3f3ec}
+.t{--ink:#285989;--bg:#e7f0fa}
+#result{font-weight:650;font-size:20px;margin-top:16px}
+#note{color:#86430a}
+code{font-size:14px;overflow-wrap:anywhere}
+.scroll{overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+td,th{border-bottom:1px solid #e3ebe5;text-align:left;vertical-align:top;padding:8px}
+th{color:#4b625e}
+tr.current{background:#e3f3ec}
+td button{font:inherit;font-weight:bold;padding:3px 8px;white-space:nowrap}
+@media(max-width:600px){body{padding:16px 6px}label:nth-child(2){flex-basis:60%}td,th{padding:5px}.grid span{font-size:12px}}
+</style>
+<header>
+<small>LS25 ＋ mapUS &nbsp; / &nbsp; FoliageMultiLayer 640 &nbsp; / &nbsp; 4096 × 4096 Pixel</small>
+<h1>Die elf Fruchtkanäle</h1>
+<p>Ein Pixel bestimmt, was hier steht, in welchem Zustand es ist und ob Kraut oder Häckselgut aufliegt.</p>
+</header>
+<section>
+<div class="controls">
+<label>Pixelwert (0–2047)<input id="raw" type="number" min="0" max="2047" required></label>
+<label>Typindex<select id="type"></select></label>
+<label>Hauptzustand<select id="state"></select></label>
+</div>
+<div class="examples">
+<button data-v="519">Reifer Weizen</button><button data-v="461">Sonnenblume</button>
+<button data-v="1611">Kartoffel mit Krautablage</button><button data-v="259">Wiese</button>
+<button data-v="512">Typ 0 mit Restwert</button>
+</div>
+<div class="grid" id="bits">
+<span class="h" title="Kraut oder Häckselgut">H</span>
+<span class="g" style="grid-column:span 4">Zustand</span>
+<span class="t" style="grid-column:span 6">Typindex</span>
+</div>
+<div id="result" aria-live="polite"></div>
+<div id="note"></div>
+<p id="stats" class="hint"></p>
+<small>Jeder Schalter zeigt oben den Kanal und unten seinen Beitrag zum Pixelwert. Die Beispiele enthalten auch berechnete Kombinationen. Änderungen bleiben in dieser Ansicht.</small>
+</section>
+<section>
+<h2 id="heading"></h2>
+<p id="file"></p>
+<p id="aux"></p>
+<div class="scroll"><table>
+<thead><tr><th>Wert</th><th>foliageState</th><th>Eigenschaften der Stufe</th><th>Pixelwert</th><th>Pixel auf mapUS</th></tr></thead>
+<tbody id="rows"></tbody>
+</table></div>
+<p class="hint">Wähle eine Stufe, um ihren Pixelwert zu sehen. Die Tabelle berücksichtigt Schalter H. Die Eigenschaften geben XML-Markierungen wieder. Ein Ernteziel erscheint bei ausdrücklich definierten Übergängen. Im Hauptzustand steht nur die Nummer.</p>
+</section>
+<section>
+<h2>Wie die Werte zusammenhängen</h2>
+<p><code>Pixel = Typ + 64 × Hauptzustand + 1024 × H</code></p>
+<p>Die unteren sechs Bits wählen einen der 30 eingetragenen Typen. Die nächsten vier Bits zählen die XML-Zustände ab 1. Zehn Typen belegen zusätzlich Kanal 10. Die Kompressionsgrenze bei 6 teilt die Daten in zwei Gruppen, ohne den Pixelwert zu ändern.</p>
+<p>Die Lua-Nummer ergibt sich aus der Ladereihenfolge ohne Mods. Die Häufigkeiten stammen aus der ausgelieferten <code>densityMap_fruits.gdm</code>. Dort ist Kanal 10 durchgehend 0. Sein Zweck ergibt sich aus den XMLs und Lua-Schreibzugriffen.</p>
+<small>Quellen im Projekt · mapUS.i3d, Zeilen 9585–9616 · docs/format/foliage-fruits.md · research/fruit_channels.py</small>
+</section>
+<script>
+const data=/*DATA*/null;
+const el=id=>document.getElementById(id);
+const fmt=n=>n.toLocaleString("de-DE");
+const flags={
+ isGrowing:"Wachstum",isHarvestReady:"erntereif",isForageReady:"häckselreif",isCut:"geschnitten",
+ isPreparable:"vorbereitbar",isPrepared:"vorbereitet",isWithered:"verdorrt",regrowthStart:"Beginn Nachwuchs",
+ isWeed:"Unkrautvariante",isMulched:"gemulcht",isRolledCut:"gewalzt",allowsWeeding:"striegelbar",
+ allowsHoeing:"hackbar",isDestructibleByWheel:"durch Räder zerstörbar",isDestructedByWheel:"Ziel bei Radschaden",
+ isDestructibleByDisaster:"durch Katastrophe zerstörbar",isDestructedByDisaster:"Ziel bei Katastrophe"
+};
+function describe(st){
+ const list=Object.keys(flags).filter(k=>st[k]==="true").map(k=>flags[k]);
+ if(st.target) list.push("Ernte → "+st.target);
+ if(st.isCultivatable==="false") list.push("nicht grubberbar");
+ for(const k of ["yieldScale","groundType","groundTypeMask","minWaterLitersPerSqm","maxWaterLitersPerSqm","penaltyPercentage","penaltyStateName"])
+   if(k in st) list.push(k+" = "+st[k]);
+ return list.join(" · ")||"–";
+}
+let value=519;
+const switches=[];
+for(let i=10;i>=0;i--){
+ const b=document.createElement("button");
+ b.className=i===10?"h":i>=6?"g":"t";
+ b.title="Kanal "+i+" umschalten";
+ b.setAttribute("aria-label",b.title);
+ b.append("K"+i,document.createElement("b"),String(1<<i));
+ b.onclick=()=>show(value^(1<<i));
+ el("bits").append(b);
+ switches[i]=b;
+}
+for(let i=0;i<64;i++){
+ const name=i===0?"kein Typ":data.types[i-1]?.name??"unbelegt";
+ el("type").add(new Option(i+" · "+name,i));
+}
+function show(v){
+ value=v;
+ const t=v&63, g=(v>>6)&15, h=v>>10, f=data.types[t-1];
+ const states=f?.states??[];
+ const label=i=>i===0?"kein Zustand":states[i-1]?.name??"nicht definiert";
+ el("raw").value=v;
+ el("type").value=t;
+ el("state").replaceChildren();
+ for(let i=0;i<=15;i++) el("state").add(new Option(i+" · "+label(i),i));
+ el("state").value=g;
+ switches.forEach((b,i)=>{
+   const bit=(v>>i)&1;
+   b.setAttribute("aria-pressed",String(Boolean(bit)));
+   b.firstElementChild.textContent=bit;
+ });
+ const name=f?.name??(t?"unbelegter Typ":"kein Typ");
+ el("result").textContent=v+" = "+t+" + "+(64*g)+" + "+(1024*h)+"  ·  "+name+" / "+label(g)+" / H = "+h;
+ const warnings=[];
+ if(t&&!f) warnings.push("Dieser Typindex hat keinen Eintrag in mapUS.");
+ if(g&&!t) warnings.push("Ohne Typ lässt sich der Zustand keiner Pflanze zuordnen.");
+ if(g&&f&&!states[g-1]) warnings.push("Für diese Nummer fehlt ein Eintrag in der Pflanzen-XML.");
+ if(h&&!f?.haulm) warnings.push("Für dieses Bit ist hier kein zweiter Layer definiert.");
+ el("note").textContent=warnings.join(" ");
+ el("stats").textContent=fmt(data.counts[v]??0)+" Pixel mit diesem Wert im Original.";
+ el("heading").textContent=t+" · "+name;
+ el("file").replaceChildren();
+ el("aux").textContent="";
+ el("rows").replaceChildren();
+ if(!f) return;
+ const code=document.createElement("code");
+ code.textContent=f.path;
+ el("file").append("foliageXmlId "+f.file+" · "+(f.lua?"Lua-Index "+f.lua:"Dekoration")+" · "+fmt(f.pixels)+" Pixel insgesamt", document.createElement("br"),code);
+ el("aux").textContent=f.haulm?"Kanal 10 schaltet "+f.haulm+" ein oder aus. "+(f.chopper?"Der Häcksler verwendet diese Ebene.":"Die Ebene zeigt abgelegtes Pflanzenmaterial."):"Kanal 10 hat bei diesem Typ keine definierte Ebene.";
+ states.forEach((st,j)=>{
+   const i=j+1, p=t+(i<<6)+(h<<10);
+   const row=el("rows").insertRow();
+   if(g===i) row.className="current";
+   const b=document.createElement("button");
+   b.textContent=i;
+   b.onclick=()=>show(p);
+   row.insertCell().append(b);
+   for(const text of [st.name,describe(st),p,fmt(data.counts[p]??0)]) row.insertCell().textContent=text;
+ });
+}
+el("raw").oninput=e=>{if(e.target.validity.valid) show(e.target.valueAsNumber)};
+el("raw").onchange=()=>show(value);
+el("type").onchange=e=>{
+ const t=+e.target.value;
+ const f=data.types[t-1];
+ const firstReady=f?f.states.findIndex(s=>s.isHarvestReady==="true")+1:0;
+ show(t+64*(firstReady||(f?1:0)));
+};
+el("state").onchange=e=>show((value&1087)|(+e.target.value<<6));
+document.querySelectorAll("[data-v]").forEach(b=>b.onclick=()=>show(+b.dataset.v));
+show(value);
+</script>
+</html>

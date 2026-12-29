@@ -7,6 +7,9 @@ Analyse: `research/foliage_xref.py` (mapUS). **[V]** = gegen Dateiinhalt geprüf
 `.gdm` (Density Maps) bzw. `.grle` (Info-Layer) mit gleichem Basisnamen. Engine/GE ersetzen die Endung [V für mapUS: alle 17].
 
 ## FoliageMultiLayer → GDM
+Siehe [Die elf Fruchtkanäle](foliage-fruits.md) für alle 30 Typen, Lua-Lese- und Schreibpfade,
+die Zuordnung der Zustände und den interaktiven Pixelrechner.
+
 ```xml
 <FoliageMultiLayer densityMapId="640" numChannels="11" numTypeIndexChannels="6" compressionChannels="6">
   <FoliageType name="decoFoliage" foliageXmlId="582"/>   <!-- Typindex 1 -->
@@ -27,10 +30,11 @@ Pixelwert = `typeIndex | (state << numTypeIndexChannels)` [V]
   `<foliageLayer densityMapChannelOffset numDensityMapChannels>` – Hauptlayer Offset 0, 4 Bit (Wachstumszustand);
   manche Früchte (Kartoffel, Rüben, Zuckerrohr, Reis, …) haben einen zweiten Layer Offset 4, 1 Bit (z. B. Kartoffelkraut „haulm“).
   Deshalb 11 = 6 + 4 + 1 Kanäle.
-- **Zustandswert v = v-te `<foliageState>` der Pflanzen-XML (1-basiert, 0 = leer)** [GE, T4: Weizen 8 = harvestReady,
+- **Pro Ebene gilt: Wert v = v-te `<foliageState>` (1-basiert, 0 = kein Eintrag)** [GE, T4: Weizen 8 = harvestReady,
   Sonnenblume 7 = greenBig2]. Die States sind frei definierbar: bei `decoFoliage` sind es keine Wachstumsstufen, sondern
   verschiedene Pflanzenarten (smallDenseMix, rumex, coneflower, …) – ein FoliageType kann so bis zu 15 Arten bündeln.
-  Offen: meadow nutzt auf der Map Werte > Anzahl definierter States (6) – vermutlich unsichtbar/Altlast.
+  [V] Auf mapUS ist der Hauptzustand `state & 15`, die Ablage `(state >> 4) & 1`. Bei 39 Wiesenpixeln
+  liegt der Hauptzustand über den sechs definierten Werten. Die Wirkung ist offen [H].
 
 Einzeltyp-Layer (`numTypeIndexChannels="0"`): Pixel = Zustand direkt (decoBush 4 Bit/2048², weed 4 Bit, stone 3 Bit) [V].
 
