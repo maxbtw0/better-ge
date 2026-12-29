@@ -322,6 +322,33 @@ fn env_specular(spec: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> vec3
     return env_reflection(reflect(-v, n), rough) * env_brdf(spec, rough, ndv);
 }
 
+const PI: f32 = 3.14159265;
+
+// Lichtformel der Engine, gleich wie gsl_light in gsl_host.wgsl: GGX ohne 1/π (Sonnenintensität = Lambert-Skala),
+// Schlick-Sichtbarkeit, Fresnel bei rauen Nichtmetallen abgeschwächt.
+// `irr` = diffuse Bestrahlung (Standard: N·L; Baum-Shader: Licht von hinten über backfaceDiffuseScale).
+fn brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, albedo: vec3<f32>, rough: f32, metal: f32, irr: f32) -> vec3<f32> {
+    return brdf_split(n, v, l, albedo, rough, metal, irr, 1.0);
+}
+
+// Wie brdf, spiegelnder Anteil mit `spec_scale` (emitSpecular der Lichter).
+fn brdf_split(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, albedo: vec3<f32>, rough: f32, metal: f32, irr: f32, spec_scale: f32) -> vec3<f32> {
+    let h = normalize(l + v);
+    let ndl = max(dot(n, l), 0.0);
+    let ndv = clamp(abs(dot(n, v)) + 0.00001, 0.0, 1.0);
+    let ndh = clamp(dot(n, h), 0.0, 1.0);
+    let a = rough * rough;
+    let a2 = a * a;
+    let d0 = ndh * ndh * (a2 - 1.0) + 1.0;
+    let d = clamp(a2 / max(d0 * d0, 1e-8), 0.0, 150.0);
+    let k = 0.5 * a;
+    let vis = 0.25 / max((ndv * (1.0 - k) + k) * (ndl * (1.0 - k) + k), 1e-6);
+    let f0 = mix(vec3<f32>(0.04), albedo, metal);
+    let edge = pow(1.0 - clamp(dot(v, h), 0.0, 1.0), 5.0) * mix(1.0, 0.3, a * (1.0 - metal));
+    let f = f0 + (vec3<f32>(1.0) - f0) * edge;
+    return albedo * (1.0 - metal) * (vec3<f32>(1.0) - f0) * irr + f * (d * vis * ndl * spec_scale);
+}
+
 // Verdeckung der Spiegelung aus der Umgebungsverdeckung (getSpecularOcclusion in baseShader.ogsfx).
 fn specular_occlusion(ndv: f32, ao: f32, rough: f32) -> f32 {
     return clamp(pow(ndv + ao + 0.000001, rough * rough) - 1.0 + ao, 0.0, 1.0);

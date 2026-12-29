@@ -2,9 +2,9 @@
 // terrain_tex_bindless.wgsl bzw. terrain_tex_none.wgsl (Funktion `layer_tex`, Konstante `LAYER_TEXTURES`).
 //
 // Layer-Blending (siehe docs/format/terrain.md):
-// - Weight-Maps als Top-4 (Index, Gewicht) pro Texel; die 2×2 Nachbartexel werden bilinear gewichtet
-//   zusammengeführt (höchstens 4 verschiedene Layer pro Pixel).
-// - Höhen-Blending [H] mit dem Diffuse-Alpha als Höhe (GIANTS texAlpha), Formel = terrain::blend::blend_weights.
+// - Je Texel ein Layer. Die 2×2 Nachbartexel werden in zwei Dreiecke geteilt, höchstens 3 Layer pro Pixel.
+// - Überblendung nach dem Alpha der Diffuse Map und `blendContrast`, Formel = terrain::blend::blend_weights.
+// - Rauheit = 1 − Blaukanal der Normal Map.
 // - Ferne: zwischen lodBlendStart und lodBlendEnd Überblendung zur Farbkarte (gewichtete Layer-Mittelfarben, mit Mips).
 // - Feldboden (DetailLayer groundDetail, densityMap_ground): Overlay-Layer je Typwert, gedreht nach GroundAngle,
 //   Spray-Überblendung, Rand-Rauschen und Parallax Occlusion Mapping aus den Height Maps; in der Ferne die
@@ -177,8 +177,9 @@ fn vs_terrain(@location(0) grid: vec3<f32>, @builtin(instance_index) ii: u32) ->
 
 struct Detail {
     albedo: vec3<f32>,
-    // Tangentenraum-Störung (x entlang +x lokal, y entlang +z lokal), z = Gewicht der Normal Maps
-    pert: vec3<f32>,
+    // Neigung aus den Normal Maps (x entlang +x lokal, y entlang +z lokal)
+    pert: vec2<f32>,
+    rough: f32,
 };
 
 fn layer_of(id: u32) -> u32 {
@@ -188,128 +189,83 @@ fn layer_of(id: u32) -> u32 {
     return id;
 }
 
-// Bis zu 4 verschiedene Layer eines Pixels (Index, aufsummiertes Gewicht). Vektoren statt Arrays und ohne
-// Schleifen, damit FXC (DX12) nicht am Entrollen scheitert.
-struct LayerSet {
-    ids: vec4<u32>,
-    ws: vec4<f32>,
-    cnt: u32,
+// Dreieck, in dem ein Pixel zwischen den 2×2 Nachbartexeln liegt: Ecken (Bit 0 = +x, Bit 1 = +z) und Gewichte.
+// Gleich wie terrain::blend::triangle.
+struct Triangle {
+    corner: vec3<u32>,
+    w: vec3<f32>,
 };
 
-const LANES: vec4<u32> = vec4<u32>(0u, 1u, 2u, 3u);
-
-fn set_add(a: ptr<function, LayerSet>, raw_id: u32, w: f32) {
-    set_add_id(a, layer_of(raw_id), w);
+// `flip`: Die Diagonale verbindet (1,0) mit (0,1) statt (0,0) mit (1,1).
+fn texel_triangle(fr: vec2<f32>, flip: bool) -> Triangle {
+    let p = vec2<f32>(fr.x, select(fr.y, 1.0 - fr.y, flip));
+    let hi = max(p.x, p.y);
+    let lo = min(p.x, p.y);
+    let corner = vec3<u32>(0u, select(2u, 1u, p.x > p.y), 3u);
+    return Triangle(select(corner, corner ^ vec3<u32>(2u), flip), vec3<f32>(1.0 - hi, hi - lo, lo));
 }
 
-fn set_add_id(a: ptr<function, LayerSet>, id: u32, w: f32) {
-    if (w <= 0.0) {
-        return;
-    }
-    let used = LANES < vec4<u32>((*a).cnt);
-    let same = ((*a).ids == vec4<u32>(id)) & used;
-    if (any(same)) {
-        (*a).ws += select(vec4<f32>(0.0), vec4<f32>(w), same);
-        return;
-    }
-    var slot = (*a).cnt;
-    if (slot >= 4u) {
-        // voll: schwächsten ersetzen, wenn der neue stärker ist
-        let v = (*a).ws;
-        let m01 = select(0u, 1u, v.y < v.x);
-        let w01 = min(v.x, v.y);
-        let m23 = select(2u, 3u, v.w < v.z);
-        let w23 = min(v.z, v.w);
-        slot = select(m01, m23, w23 < w01);
-        if (w <= min(w01, w23)) {
-            return;
-        }
-    } else {
-        (*a).cnt = slot + 1u;
-    }
-    let lane = LANES == vec4<u32>(slot);
-    (*a).ids = select((*a).ids, vec4<u32>(id), lane);
-    (*a).ws = select((*a).ws, vec4<f32>(w), lane);
+// Überblendgewichte (Summe 1) nach Höhe und Kontrast. Gleich wie terrain::blend::blend_weights.
+fn blend_weights(lin: vec3<f32>, height: vec3<f32>, contrast: vec3<f32>) -> vec3<f32> {
+    let w = lin + (height - 0.5) * 1.9 * (0.5 - abs(lin - 0.5));
+    let top = max(w.x, max(w.y, w.z));
+    let t = max(top * contrast, vec3<f32>(1e-4));
+    let r = clamp((w - top + t) / t, vec3<f32>(0.0), vec3<f32>(1.0));
+    return r / (r.x + r.y + r.z);
 }
 
-// Ein Slot der 2×2 Nachbartexel (Gather-Reihenfolge x = (0,1), y = (1,1), z = (1,0), w = (0,0)).
-fn set_add_gather(a: ptr<function, LayerSet>, ids: vec4<u32>, ws: vec4<f32>, bil: vec4<f32>) {
-    let w = ws * bil;
-    set_add(a, ids.w, w.w);
-    set_add(a, ids.z, w.z);
-    set_add(a, ids.x, w.x);
-    set_add(a, ids.y, w.y);
+// Layer eines Weight-Texels. Tragen mehrere Layer bei, wählt ein fester Zufallswert je Texel nach Gewicht: Die Engine
+// kennt nur einen Layer pro Texel [H: ihre Auswahl bei gemischten Gewichten].
+fn texel_layer(p: vec2<i32>) -> u32 {
+    let t = clamp(p, vec2<i32>(0, 0), vec2<i32>(terr.lod_params.xy) - 1);
+    let ids = textureLoad(weight_index, t, 0);
+    if (terr.layer_params.y < 1.5) {
+        return layer_of(ids.x);
+    }
+    let ws = textureLoad(weight_value, t, 0);
+    let pick = hash21(vec2<f32>(t)) * (ws.x + ws.y + ws.z + ws.w);
+    if (pick < ws.x || ws.y <= 0.0) { return layer_of(ids.x); }
+    if (pick < ws.x + ws.y || ws.z <= 0.0) { return layer_of(ids.y); }
+    if (pick < ws.x + ws.y + ws.z || ws.w <= 0.0) { return layer_of(ids.z); }
+    return layer_of(ids.w);
 }
 
-// Detail-Albedo und Normalen-Störung aus den Layern der 2×2 Nachbartexel.
+// Grundfarbe, Neigung und Rauheit aus den Layern der drei Dreiecksecken.
 fn terrain_detail(map_uv: vec2<f32>, lp: vec2<f32>, dlx: vec2<f32>, dly: vec2<f32>) -> Detail {
-    let wsz = terr.lod_params.xy;
-    let f = map_uv * wsz - 0.5;
-    let fr = f - floor(f);
-    // Gather an der gemeinsamen Ecke der 4 Texel (Rand: ClampToEdge)
-    let guv = (floor(f) + 1.0) / wsz;
-    let bil = vec4<f32>((1.0 - fr.x) * fr.y, fr.x * fr.y, fr.x * (1.0 - fr.y), (1.0 - fr.x) * (1.0 - fr.y));
-    let slots = u32(terr.layer_params.y);
+    let f = max(map_uv * terr.lod_params.xy - 0.5, vec2<f32>(0.0));
+    let b = vec2<i32>(floor(f));
+    let near = vec4<u32>(texel_layer(b), texel_layer(b + vec2<i32>(1, 0)), texel_layer(b + vec2<i32>(0, 1)), texel_layer(b + vec2<i32>(1, 1)));
+    // Diagonale zwischen den ähnlicheren Layern (Nachbarn in der Liste sind meist Varianten derselben Textur)
+    let n = vec4<i32>(near);
+    let tri = texel_triangle(fract(f), abs(n.x - n.w) > abs(n.y - n.z));
+    let ids = vec3<u32>(near[tri.corner.x], near[tri.corner.y], near[tri.corner.z]);
 
-    var ls = LayerSet(vec4<u32>(0u), vec4<f32>(0.0), 0u);
-    set_add_gather(&ls, textureGather(0, weight_index, gather_sampler, guv), textureGather(0, weight_value, gather_sampler, guv), bil);
-    if (slots > 1u) {
-        set_add_gather(&ls, textureGather(1, weight_index, gather_sampler, guv), textureGather(1, weight_value, gather_sampler, guv), bil);
-    }
-    if (slots > 2u) {
-        set_add_gather(&ls, textureGather(2, weight_index, gather_sampler, guv), textureGather(2, weight_value, gather_sampler, guv), bil);
-    }
-    if (slots > 3u) {
-        set_add_gather(&ls, textureGather(3, weight_index, gather_sampler, guv), textureGather(3, weight_value, gather_sampler, guv), bil);
-    }
-    let cnt = ls.cnt;
-    let ids = ls.ids;
-    let ws = ls.ws;
-    var out: Detail;
-    out.albedo = vec3<f32>(0.0);
-    out.pert = vec3<f32>(0.0);
-    if (cnt == 0u) {
-        out.albedo = terr.color.rgb;
-        return out;
-    }
-    // Diffuse aller beteiligten Layer; Alpha = Blend-Höhe (GIANTS: texAlpha → getBlendWeights) [V Shader-Code]
-    var cols = array<vec3<f32>, 4>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
-    var hs = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
-    var contrast = 0.0;
-    var hmax = -1.0;
-    for (var j = 0u; j < cnt; j++) {
+    var cols = array<vec4<f32>, 3>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+    var contrast = vec3<f32>(0.0);
+    for (var j = 0u; j < 3u; j++) {
         let L = layers[ids[j]];
-        let k = L.params.x;
-        var a = vec4<f32>(L.color.rgb, 0.5);
-        if (L.textures.x != 0u) {
-            a = layer_tex(L.textures.x, lp * k, dlx * k, dly * k);
+        contrast[j] = L.params.y;
+        if (j > 0u && ids[j] == ids[0]) {
+            cols[j] = cols[0];
+        } else if (j > 1u && ids[j] == ids[1]) {
+            cols[j] = cols[1];
+        } else if (L.textures.x != 0u) {
+            cols[j] = layer_tex(L.textures.x, lp * L.params.x, dlx * L.params.x, dly * L.params.x);
+        } else {
+            cols[j] = vec4<f32>(L.color.rgb, 0.5);
         }
-        cols[j] = a.rgb;
-        hs[j] = a.a;
-        hmax = max(hmax, a.a);
-        contrast += L.params.y * ws[j];
     }
-    // Nachbildung von getBlendWeights [H] – identisch zu terrain::blend::blend_weights (CPU-Referenz + Tests):
-    // w_j ∝ linear_j · 2^(s · (h_j − h_max)), s = sharpness(Kontrast). Gleich hohe Layer → bilinear (stetig).
-    let tot = max(dot(ws, vec4<f32>(1.0)), 1e-6);
-    let c = clamp(contrast / tot, 0.0, 0.98);
-    let sharp = min(8.0 * c / (1.0 - c), 64.0);
-    var bw = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
-    var bsum = 0.0;
-    for (var j = 0u; j < cnt; j++) {
-        bw[j] = ws[j] * exp2(sharp * (hs[j] - hmax));
-        bsum += bw[j];
-    }
-
-    let normals_on = terr.detail_params.z > 0.5;
-    for (var j = 0u; j < cnt; j++) {
-        let b = bw[j] / max(bsum, 1e-12);
-        out.albedo += cols[j] * b;
+    let w = blend_weights(tri.w, vec3<f32>(cols[0].a, cols[1].a, cols[2].a), contrast);
+    var out = Detail(vec3<f32>(0.0), vec2<f32>(0.0), 0.0);
+    for (var j = 0u; j < 3u; j++) {
+        out.albedo += cols[j].rgb * w[j];
         let L = layers[ids[j]];
-        if (normals_on && L.textures.y != 0u && b > 0.002) {
-            let k = L.params.x;
-            let s = layer_tex(L.textures.y, lp * k, dlx * k, dly * k);
-            out.pert += vec3<f32>((s.xy * 2.0 - 1.0) * b, b);
+        if (terr.detail_params.z > 0.5 && L.textures.y != 0u && w[j] > 0.0001) {
+            let s = layer_tex(L.textures.y, lp * L.params.x, dlx * L.params.x, dly * L.params.x);
+            out.pert += (s.xy * 2.0 - 1.0) * w[j];
+            out.rough += (1.0 - s.z) * w[j];
+        } else {
+            out.rough += w[j];
         }
     }
     return out;
@@ -320,7 +276,8 @@ fn terrain_detail(map_uv: vec2<f32>, lp: vec2<f32>, dlx: vec2<f32>, dly: vec2<f3
 struct Ground {
     albedo: vec3<f32>,
     // wie Detail.pert
-    pert: vec3<f32>,
+    pert: vec2<f32>,
+    rough: f32,
     far: vec3<f32>,
     // Anteil Feldboden nah (mit Rand-Rauschen) und fern (bilinear)
     alpha_near: f32,
@@ -595,7 +552,8 @@ fn noise_at(uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
 fn ground_detail(map_uv: vec2<f32>, lp: vec2<f32>, dlx: vec2<f32>, dly: vec2<f32>, dmx: vec2<f32>, dmy: vec2<f32>, far_t: f32, dist: f32, vt: vec3<f32>) -> Ground {
     var g: Ground;
     g.albedo = vec3<f32>(0.0);
-    g.pert = vec3<f32>(0.0);
+    g.pert = vec2<f32>(0.0);
+    g.rough = 0.0;
     g.far = vec3<f32>(0.0);
     g.alpha_near = 0.0;
     g.alpha_far = 0.0;
@@ -610,23 +568,31 @@ fn ground_detail(map_uv: vec2<f32>, lp: vec2<f32>, dlx: vec2<f32>, dly: vec2<f32
     if ((k00 | k10 | k01 | k11) == 0u) {
         return g;
     }
-    var gs = LayerSet(vec4<u32>(0u), vec4<f32>(0.0), 0u);
-    if (k00 != 0u) { set_add_id(&gs, k00, (1.0 - fr.x) * (1.0 - fr.y)); }
-    if (k10 != 0u) { set_add_id(&gs, k10, fr.x * (1.0 - fr.y)); }
-    if (k01 != 0u) { set_add_id(&gs, k01, (1.0 - fr.x) * fr.y); }
-    if (k11 != 0u) { set_add_id(&gs, k11, fr.x * fr.y); }
-    let cnt = gs.cnt;
-    let ids = gs.ids;
-    let ws = gs.ws;
-    let tot = dot(ws, vec4<f32>(1.0));
-    if (cnt == 0u || tot <= 0.0) {
+    // Diagonale wie beim Grundterrain. Bei gleichem Boden entscheidet das Spray, damit es weich ausläuft.
+    let near = vec4<u32>(k00, k10, k01, k11);
+    let kind = vec4<i32>(select(vec4<u32>(0u), (near & vec4<u32>(15u)) + 256u, near != vec4<u32>(0u)));
+    let spray = vec4<i32>((near >> vec4<u32>(8u)) & vec4<u32>(7u));
+    var d0 = abs(kind.x - kind.w);
+    var d1 = abs(kind.y - kind.z);
+    if (d0 == d1) {
+        d0 = abs(spray.x - spray.w);
+        d1 = abs(spray.y - spray.z);
+    }
+    let tri = texel_triangle(fr, d0 > d1);
+    let ids = vec3<u32>(near[tri.corner.x], near[tri.corner.y], near[tri.corner.z]);
+    let ws = select(vec3<f32>(0.0), tri.w, ids != vec3<u32>(0u));
+    let cnt = 3u;
+    let tot = ws.x + ws.y + ws.z;
+    if (tot <= 0.0) {
         return g;
     }
     g.alpha_far = clamp(tot, 0.0, 1.0);
 
     if (far_t > 0.0) {
         for (var j = 0u; j < cnt; j++) {
-            g.far += ground_far(ids[j], map_uv, dmx, dmy) * (ws[j] / tot);
+            if (ws[j] > 0.0) {
+                g.far += ground_far(ids[j], map_uv, dmx, dmy) * (ws[j] / tot);
+            }
         }
     }
     if (far_t >= 1.0) {
@@ -637,13 +603,16 @@ fn ground_detail(map_uv: vec2<f32>, lp: vec2<f32>, dlx: vec2<f32>, dly: vec2<f32
     var ns = 0.0;
     var dom = 0u;
     for (var j = 0u; j < cnt; j++) {
+        if (ws[j] <= 0.0) {
+            continue;
+        }
         ns += ground_layers[ground_meta[ids[j] & 15u].x - 1u].params.z * (ws[j] / tot);
         if (ws[j] > ws[dom]) {
             dom = j;
         }
     }
     var lw = tot;
-    let all_active = k00 != 0u && k10 != 0u && k01 != 0u && k11 != 0u;
+    let all_active = all(ids != vec3<u32>(0u));
     if (!all_active) {
         let nuv = map_uv * 192.0;
         lw += (noise_at(nuv, dmx * 192.0, dmy * 192.0) - 0.5) * 2.0 * ns;
@@ -670,34 +639,36 @@ fn ground_detail(map_uv: vec2<f32>, lp: vec2<f32>, dlx: vec2<f32>, dly: vec2<f32
         p = lp + ground_parallax(kd, lp, dlx, dly, vb, dir, steps);
     }
 
-    // Diffuse (Alpha = Blend-Höhe), Höhen-Blending wie das Grundterrain
-    var cols = array<vec3<f32>, 4>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
-    var hs = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
-    var contrast = 0.0;
-    var hmax = -1.0;
+    // Diffuse (Alpha = Blend-Höhe), Überblendung wie das Grundterrain
+    var cols = array<vec4<f32>, 3>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+    var contrast = vec3<f32>(0.5);
     for (var j = 0u; j < cnt; j++) {
-        let c = ground_mat(ids[j], 0u, p, dlx, dly, vb);
-        cols[j] = ground_spray(c.rgb, ids[j], p, dlx, dly, vb);
-        hs[j] = c.a;
-        hmax = max(hmax, c.a);
-        contrast += ground_layers[ground_meta[ids[j] & 15u].x - 1u].params.y * ws[j];
+        if (ws[j] <= 0.0) {
+            cols[j].a = 0.5;
+            continue;
+        }
+        contrast[j] = ground_layers[ground_meta[ids[j] & 15u].x - 1u].params.y;
+        if (j > 0u && ids[j] == ids[0]) {
+            cols[j] = cols[0];
+        } else if (j > 1u && ids[j] == ids[1]) {
+            cols[j] = cols[1];
+        } else {
+            let c = ground_mat(ids[j], 0u, p, dlx, dly, vb);
+            cols[j] = vec4<f32>(ground_spray(c.rgb, ids[j], p, dlx, dly, vb), c.a);
+        }
     }
-    let c = clamp(contrast / tot, 0.0, 0.98);
-    let sharp = min(8.0 * c / (1.0 - c), 64.0);
-    var bw = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
-    var bsum = 0.0;
-    for (var j = 0u; j < cnt; j++) {
-        bw[j] = ws[j] * exp2(sharp * (hs[j] - hmax));
-        bsum += bw[j];
-    }
+    var bw = blend_weights(ws, vec3<f32>(cols[0].a, cols[1].a, cols[2].a), contrast);
+    bw = select(vec3<f32>(0.0), bw, ws > vec3<f32>(0.0));
+    bw /= max(bw.x + bw.y + bw.z, 1e-6);
     let normals_on = terr.detail_params.z > 0.5;
     for (var j = 0u; j < cnt; j++) {
-        let b = bw[j] / max(bsum, 1e-12);
-        g.albedo += cols[j] * b;
-        if (normals_on && b > 0.002) {
+        g.albedo += cols[j].rgb * bw[j];
+        if (normals_on && bw[j] > 0.0001) {
             let s = ground_mat(ids[j], 1u, p, dlx, dly, vb);
-            let a = ground_angle((ids[j] >> 4u) & 15u);
-            g.pert += vec3<f32>(rot2(s.xy * 2.0 - 1.0, -a) * b, b);
+            g.pert += rot2(s.xy * 2.0 - 1.0, -ground_angle((ids[j] >> 4u) & 15u)) * bw[j];
+            g.rough += (1.0 - s.z) * bw[j];
+        } else {
+            g.rough += bw[j];
         }
     }
     return g;
@@ -746,7 +717,7 @@ fn displacement_shadow(lp: vec2<f32>, fade: f32) -> f32 {
 }
 
 // Diese Abfrage nutzen sowohl das Terrain als auch die Terrain-VT-Varianten der Placeables.
-struct TerrainSample { color: vec3f, normal: vec3f };
+struct TerrainSample { color: vec3f, normal: vec3f, rough: f32 };
 fn terrain_sample(world: vec3f, n0: vec3f, lp: vec2f, dlx: vec2f, dly: vec2f) -> TerrainSample {
     let ext = (terr.dims.xy - 1.0) * terr.dims.w;
     let map_uv = (lp + ext * 0.5) / ext;
@@ -769,7 +740,8 @@ fn terrain_sample(world: vec3f, n0: vec3f, lp: vec2f, dlx: vec2f, dly: vec2f) ->
         far_t = smoothstep(terr.lod_params.z, terr.lod_params.w, dist);
     }
     var near = albedo;
-    var pert = vec3<f32>(0.0);
+    var pert = vec2<f32>(0.0);
+    var rough = 1.0;
     // Feldboden zuerst: deckt er den Pixel ganz ab, entfällt das Grundterrain
     var g: Ground;
     g.alpha_near = 0.0;
@@ -782,23 +754,21 @@ fn terrain_sample(world: vec3f, n0: vec3f, lp: vec2f, dlx: vec2f, dly: vec2f) ->
         let d = terrain_detail(map_uv, lp, dlx, dly);
         near = d.albedo;
         pert = d.pert;
+        rough = d.rough;
     }
     if (g.alpha_near > 0.0) {
         near = mix(near, g.albedo, g.alpha_near);
         pert = mix(pert, g.pert, g.alpha_near);
+        rough = mix(rough, g.rough, g.alpha_near);
     }
     if (g.alpha_far > 0.0 && far_t > 0.0) {
         albedo = mix(albedo, g.far, g.alpha_far);
     }
     albedo = mix(near, albedo, far_t);
-    var n = n0;
-    if (pert.z > 0.0 && far_t < 1.0) {
-        let xy = pert.xy / pert.z;
-        let z = sqrt(clamp(1.0 - dot(xy, xy), 0.0, 1.0));
-        // gleiche Grün-Konvention wie bei Meshes (cam.material_options.x)
-        let nd = normalize(tan * xy.x + bit * (xy.y * cam.material_options.x) + n0 * z);
-        n = normalize(mix(nd, n0, max(far_t, 1.0 - pert.z)));
-    }
+    // Die Engine addiert die Neigung auf die Terrain-Normale, statt sie als volle Tangentennormale zu rechnen.
+    // Grün-Konvention wie bei Meshes (cam.material_options.x)
+    let slope_xy = pert * (1.0 - far_t);
+    let n = normalize(n0 + tan * slope_xy.x + bit * (slope_xy.y * cam.material_options.x));
     // GIANTS dirtValue: Albedo · ((noise − 0,5) · 0,5 + 1), terrainNoise über die Terrainfläche 8,2-mal
     // wiederholt [V terrainShader.xml]; gibt die großflächige „Wolkung“.
     if (LAYER_TEXTURES && layers_on && terr.detail_params.w > 0.5) {
@@ -806,7 +776,7 @@ fn terrain_sample(world: vec3f, n0: vec3f, lp: vec2f, dlx: vec2f, dly: vec2f) ->
         let nz = layer_tex(u32(terr.detail_params.w), duv, dmx * 8.2, dmy * 8.2).r;
         albedo = albedo * ((nz - 0.5) * 0.5 + 1.0);
     }
-    return TerrainSample(albedo,n);
+    return TerrainSample(albedo, n, mix(rough, 1.0, far_t));
 }
 
 // Farbe (vormultipliziert) der Werte-Einfärbung. Aus der Ferne über den Pixel gemittelt, sonst flimmern feine Masken.
@@ -843,7 +813,15 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     let n = surface.normal;
     var albedo = snow_covered(surface.color, n0.y);
     let wet = select(0.0, cam.weather.z * (1.0 - clamp(cam.weather.y, 0.0, 1.0)), env_on());
-    albedo *= 1.0 - 0.4 * wet;
+    var rough = surface.rough;
+    if (wet > 0.0) {
+        // Wie bgWetDiffuse und bgWetRoughness in base.gsl. Porosität der Layer: mapUS hat überall 0,9 plus Rauheit.
+        let porosity = 0.9 + rough;
+        albedo *= 1.0 - 0.75 * wet * min(porosity, 1.0);
+        let film = mix(0.1, 0.4, porosity) + mix(-0.4, 0.4, rough * 0.95);
+        rough = mix(rough, min(max(film, 0.1), rough), wet);
+    }
+    rough = max(rough, 0.04);
     let l = normalize(cam.sun_dir.xyz);
     let ndl = max(dot(n, l), 0.0);
     let sun = cam.sun_color.rgb * cam.sun_dir.w;
@@ -852,10 +830,9 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
     if (dfade > 0.0 && sh > 0.0) {
         sh = min(sh, displacement_shadow(lp, dfade));
     }
-    var c = albedo * (sun * ndl * sh + local_diffuse(in.world_pos, n) + sky_ambient(n) * cam.material_options.w);
-    if (wet > 0.0) {
-        c += env_specular(vec3f(0.02), n, normalize(cam.position.xyz - in.world_pos), 0.35) * wet;
-    }
+    let v = normalize(cam.position.xyz - in.world_pos);
+    var c = sun * sh * brdf(n, v, l, albedo, rough, 0.0, ndl) + albedo * local_diffuse(in.world_pos, n)
+        + (albedo * sky_ambient(n) + env_specular(vec3f(0.04), n, v, rough)) * cam.material_options.w;
     if (debug_view() != 0u) {
         // Terrain: keine Glätte/Metalligkeit/Spiegelung, AO = 1, keine Vertexfarbe; Normal Map nicht einzeln abrufbar
         var d = debug_in_default(in.world_pos, n, albedo);

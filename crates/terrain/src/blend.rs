@@ -1,96 +1,120 @@
-//! Layer-Überblendung des Terrains – CPU-Referenz der Formel in `crates/render/src/shaders/terrain.wgsl`
-//! (`terrain_detail`). Der Shader muss dieselbe Rechnung machen; Änderungen immer in beiden Dateien.
+//! Layer-Überblendung des Terrains – CPU-Referenz zu `crates/render/src/shaders/terrain.wgsl`
+//! (`texel_triangle`, `blend_weights`). Der Shader muss dieselbe Rechnung machen; Änderungen immer in beiden Dateien.
 //!
-//! Eingaben je Pixel: bis zu 4 Layer mit bilinearem Gewicht der 2×2 Nachbartexel (`linear`), dem
-//! Höhenwert des Layers an dieser Stelle (`height`, 0..1: Alpha der Diffuse Map) und `blendContrast`.
+//! Verhalten der Engine 10.0.14 [V], eigene Umsetzung: Zwischen den 2×2 Nachbartexeln der Index-Karte wird in einem
+//! Dreieck interpoliert. Danach verschiebt das Alpha der Diffuse Map die Gewichte, und `blendContrast` bestimmt die
+//! Breite des Übergangs.
 
-/// Höchstens so viele Layer pro Pixel.
-pub const N: usize = 4;
-
-/// Schärfe der Höhen-Überblendung aus `blendContrast` (0 = rein linear, → 1 = hart) [H, visuell abgestimmt].
-pub fn sharpness(contrast: f32) -> f32 {
-    let c = contrast.clamp(0.0, 0.98);
-    (8.0 * c / (1.0 - c)).min(64.0)
+/// Dreieck eines Pixels zwischen den 2×2 Nachbartexeln: Ecken (Bit 0 = +x, Bit 1 = +z) und Gewichte (Summe 1).
+/// `flip`: Die Diagonale verbindet (1,0) mit (0,1) statt (0,0) mit (1,1).
+pub fn triangle(fx: f32, fy: f32, flip: bool) -> ([usize; 3], [f32; 3]) {
+    let y = if flip { 1.0 - fy } else { fy };
+    let (hi, lo) = (fx.max(y), fx.min(y));
+    let turn = if flip { 2 } else { 0 };
+    ([turn, if fx > y { 1 } else { 2 } ^ turn, 3 ^ turn], [1.0 - hi, hi - lo, lo])
 }
 
-/// Überblendgewichte (Summe 1) der `n` Layer.
-///
-/// GIANTS (`terrainShader.xml`, Basis-Layer): `getBlendWeights(linearWeights, texAlpha, contrast)` mit
-/// `texAlpha` = **Alpha der Diffuse Map** des Layers [V Shader-Code]; die Funktion selbst steckt im Engine-Kern
-/// (verschlüsselt). Nachbildung [H]: `w_j ∝ linear_j · 2^(s · height_j)`, `s` = [`sharpness`] des gewichteten
-/// Kontrasts. Stetig in der Position (Layer mit linearem Gewicht 0 bekommt 0), bei gleich hohen Layern exakt
-/// bilinear – keine harten Texelgrenzen zwischen den geditherten 01/02-Varianten.
-pub fn blend_weights(linear: &[f32; N], height: &[f32; N], contrast: &[f32; N], n: usize) -> [f32; N] {
-    let mut out = [0.0; N];
-    let n = n.min(N);
-    let tot: f32 = linear[..n].iter().map(|w| w.max(0.0)).sum();
-    if tot <= 0.0 {
-        if n > 0 {
-            out[0] = 1.0;
-        }
-        return out;
-    }
-    let c: f32 = (0..n).map(|j| contrast[j] * linear[j].max(0.0)).sum::<f32>() / tot;
-    let s = sharpness(c);
-    let hmax = height[..n].iter().copied().fold(f32::MIN, f32::max);
-    let mut sum = 0.0;
-    for j in 0..n {
-        out[j] = linear[j].max(0.0) * (s * (height[j] - hmax)).exp2();
-        sum += out[j];
-    }
-    for o in out.iter_mut().take(n) {
-        *o /= sum.max(1e-12);
-    }
-    out
+/// Die Diagonale läuft zwischen den ähnlicheren Layern. `layers`: (0,0), (1,0), (0,1), (1,1).
+pub fn flipped(layers: [u8; 4]) -> bool {
+    layers[0].abs_diff(layers[3]) > layers[1].abs_diff(layers[2])
+}
+
+/// Überblendgewichte (Summe 1) der drei Ecken aus linearem Gewicht, Alpha der Diffuse Map und `blendContrast`.
+/// Gewicht 0 und 1 bleiben unabhängig von der Höhe, in der Mitte kann die Höhe den ganzen Bereich verschieben.
+pub fn blend_weights(linear: [f32; 3], height: [f32; 3], contrast: [f32; 3]) -> [f32; 3] {
+    let w: [f32; 3] = std::array::from_fn(|j| linear[j] + (height[j] - 0.5) * 1.9 * (0.5 - (linear[j] - 0.5).abs()));
+    let top = w[0].max(w[1]).max(w[2]);
+    let r = std::array::from_fn::<f32, 3, _>(|j| {
+        let t = (top * contrast[j]).max(1e-4);
+        ((w[j] - top + t) / t).clamp(0.0, 1.0)
+    });
+    let sum: f32 = r.iter().sum();
+    r.map(|v| v / sum)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Querschnitt über eine Texelgrenze zwischen zwei Layern (z. B. asphalt01 | asphalt02 der geditherten
-    /// Index-Karte): das bilineare Gewicht läuft über einen Texel linear von 1 nach 0. Gewicht von Layer A
-    /// an 101 Punkten.
-    fn cross_section(height_a: f32, height_b: f32, contrast: f32) -> Vec<f32> {
-        (0..=100)
-            .map(|i| {
-                let t = i as f32 / 100.0;
-                blend_weights(&[1.0 - t, t, 0.0, 0.0], &[height_a, height_b, 0.0, 0.0], &[contrast; N], 2)[0]
-            })
-            .collect()
+    /// Gewicht je Texelecke an einer Stelle der Zelle.
+    fn corners(fx: f32, fy: f32, flip: bool) -> [f32; 4] {
+        let (c, w) = triangle(fx, fy, flip);
+        let mut out = [0.0; 4];
+        for j in 0..3 {
+            out[c[j]] += w[j];
+        }
+        out
     }
 
-    /// Nutzer-Bug (Händlerfläche): an den Texelgrenzen der geditherten 01/02-Varianten springt die Darstellung
-    /// hart von einer Variante zur anderen (Blockmuster). Bei gleich hohen Layern (asphalt01/02: Höhenkarte
-    /// fast flach, σ = 3,5/255) und blendContrast 0,2 (alle mapUS-Layer) muss die Überblendung weich über den
-    /// Texel laufen: Änderung des Gewichts je 1/100 Texel höchstens 0,03 (linear wären 0,01).
     #[test]
-    fn equal_layers_blend_smoothly_across_texel() {
-        let w = cross_section(0.5, 0.5, 0.2);
-        let max_step = w.windows(2).map(|p| (p[1] - p[0]).abs()).fold(0.0, f32::max);
-        let width = w.iter().filter(|&&v| v > 0.02 && v < 0.98).count() as f32 / 100.0;
-        assert!(max_step <= 0.03, "Sprung {max_step:.3} je 1/100 Texel, Übergangsbreite {width:.2} Texel");
-        assert!(width >= 0.6, "Übergangsbreite {width:.2} Texel");
+    fn triangle_reaches_every_corner_and_is_continuous() {
+        for flip in [false, true] {
+            for (i, (x, y)) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].into_iter().enumerate() {
+                assert!((corners(x, y, flip)[i] - 1.0).abs() < 1e-6, "Ecke {i}, flip {flip}");
+            }
+            for i in 0..50 {
+                for k in 0..50 {
+                    let (x, y) = (i as f32 / 50.0, k as f32 / 50.0);
+                    let (a, b) = (corners(x, y, flip), corners(x + 0.02, y + 0.02, flip));
+                    assert!((a.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+                    assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.041), "Sprung bei {x} {y}");
+                    // Schwerpunkt der Ecken = Position: lineare Interpolation
+                    assert!((a[1] + a[3] - x).abs() < 1e-5 && (a[2] + a[3] - y).abs() < 1e-5);
+                }
+            }
+        }
+    }
+
+    /// An einer gemeinsamen Texelkante zählen nur deren beide Ecken, egal wie die Diagonale der Zelle liegt.
+    /// Sonst entstünden Nähte zwischen den Zellen.
+    #[test]
+    fn neighbouring_cells_agree_on_their_edge() {
+        for i in 0..=20 {
+            let t = i as f32 / 20.0;
+            for flip in [false, true] {
+                let (l, r) = (corners(1.0, t, flip), corners(0.0, t, !flip));
+                assert!((l[1] - r[0]).abs() < 1e-6 && (l[3] - r[2]).abs() < 1e-6 && l[0] < 1e-6 && r[1] < 1e-6);
+            }
+        }
     }
 
     #[test]
     fn weights_sum_to_one_and_follow_linear_extremes() {
         for (a, b) in [(0.0, 1.0), (0.3, 0.7), (1.0, 0.0)] {
-            let w = cross_section(a, b, 0.2);
-            assert!((w[0] - 1.0).abs() < 1e-4 && w[100].abs() < 1e-4, "Ränder: {} {}", w[0], w[100]);
-            for t in [0.0, 0.25, 0.5, 0.9] {
-                let s = blend_weights(&[1.0 - t, t, 0.0, 0.0], &[a, b, 0.0, 0.0], &[0.2; N], 2);
-                assert!((s.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+            for contrast in [0.0, 0.2, 1.0] {
+                for i in 0..=20 {
+                    let t = i as f32 / 20.0;
+                    let w = blend_weights([1.0 - t, t, 0.0], [a, b, 1.0], [contrast; 3]);
+                    assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-5 && w.iter().all(|v| v.is_finite()));
+                    if i == 0 { assert_eq!(w, [1.0, 0.0, 0.0]); }
+                    if i == 20 { assert_eq!(w, [0.0, 1.0, 0.0]); }
+                }
             }
         }
-        assert_eq!(blend_weights(&[0.3, 0.0, 0.0, 0.0], &[0.0; N], &[0.2; N], 1), [1.0, 0.0, 0.0, 0.0]);
     }
 
-    /// Höhere Layer setzen sich durch (Steinchen „ragen“ ins Gras), stärker bei hohem blendContrast.
+    /// Nutzer-Bug (Händlerfläche): 1-Texel-Blöcke, weil der Wechsel zwischen den Asphalt-Varianten immer auf der
+    /// Texelkante lag. Maßgeblich ist das Alpha der Diffuse Map (asphalt01/02: σ 0,19, asphaltTwigs: σ 0,37), nicht
+    /// die flache Height Map. Schon bei einer Streuung um ± 0,2 wandert die Grenze quer durch den Texel und
+    /// zeichnet die Struktur nach.
     #[test]
-    fn higher_layer_wins_more_with_contrast() {
-        let mid = |c: f32| blend_weights(&[0.5, 0.5, 0.0, 0.0], &[0.8, 0.2, 0.0, 0.0], &[c; N], 2)[0];
-        assert!(mid(0.2) > 0.5);
-        assert!(mid(0.9) >= mid(0.2));
+    fn border_follows_the_texture_not_the_texel_edge() {
+        let border = |a: f32, b: f32| (0..=100).map(|i| i as f32 / 100.0).find(|&t| blend_weights([1.0 - t, t, 0.0], [a, b, 0.0], [0.2; 3])[1] >= 0.5).unwrap();
+        assert!((border(0.5, 0.5) - 0.5).abs() < 0.011);
+        assert!(border(0.7, 0.3) - border(0.3, 0.7) > 0.25, "{} {}", border(0.7, 0.3), border(0.3, 0.7));
+    }
+
+    /// Kleiner `blendContrast` = schmaler Übergang.
+    #[test]
+    fn contrast_sets_the_width_of_the_transition() {
+        let width = |c: f32| (0..=1000).map(|i| i as f32 / 1000.0).filter(|&t| { let w = blend_weights([1.0 - t, t, 0.0], [0.5; 3], [c; 3])[0]; w > 0.02 && w < 0.98 }).count();
+        assert!(width(0.2) > 80 && width(0.2) < 130, "{}", width(0.2));
+        assert!(width(0.5) > 2 * width(0.2));
+    }
+
+    #[test]
+    fn diagonal_connects_similar_layers() {
+        assert!(!flipped([4, 60, 9, 5]));
+        assert!(flipped([4, 9, 10, 60]));
     }
 }

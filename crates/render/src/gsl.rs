@@ -1096,7 +1096,7 @@ fn gsl_ground(w:vec3f,dx:vec3f,dy:vec3f)->GslGround {
     var disp=0.0;
     let fade=displacement_fade(world.xyz);
     if fade>0.0 {disp=total_displacement(p)*fade*terr.model[1].y;}
-    return GslGround(world.y,disp,sample.color,sample.normal,0.85);
+    return GslGround(world.y,disp,sample.color,sample.normal,sample.rough);
 }
 "#
 }

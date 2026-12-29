@@ -74,10 +74,13 @@ Code: `crates/scene/src/terrain_layers.rs` (Parsing), `crates/terrain/src/weight
   Zusammenfassen der Varianten und kein Rauschen über `noiseFrequency` – das Rauschen (`noiseScale`) im Shader gilt
   nur den Feld-Bodentypen (Detail-/Fill-Layer). `noiseFrequency` wirkt damit beim Malen im GE [H].
   (Frühere Hypothese aus dem Händler-Bug „GIANTS summiert 01+02 und mischt per Rauschen“: widerlegt.)
-- Weiche Übergänge entstehen beim Rendern [V Ablauf, H Formel]: 3 Nachbartexel mit baryzentrischen Gewichten
-  (wir: 2×2 bilinear), dann `getBlendWeights(linearWeights, texAlpha, contrast)` mit **`texAlpha` = Alpha der
-  Diffuse Map** des Layers (nicht die `heightMap`; die nutzt GIANTS nur fürs Parallax-Mapping) und
-  `contrast` = `blendContrast`. `getBlendWeights` selbst liegt im verschlüsselten Engine-Kern (`shader.gar`).
+- **Weiche Übergänge entstehen beim Rendern [V, Verhalten der Engine 10.0.14]:** Die 2×2 Nachbartexel bilden zwei
+  Dreiecke. Die Diagonale verbindet das Eckenpaar mit dem kleineren Indexabstand, bei gleichem Feldboden das mit dem
+  kleineren Spray-Abstand. Höchstens drei Layer pro Pixel. Aus dem linearen Gewicht `l`, dem **Alpha der Diffuse Map** `a`
+  (nicht der `heightMap`) und `c` = `blendContrast` folgt `w = l + (a − 0,5) · 1,9 · (0,5 − |l − 0,5|)`; danach zählt nur,
+  was höchstens `c · max w` unter dem größten Wert liegt, linear auf 0…1 gestreckt und auf Summe 1 gebracht.
+- **Rauheit [V]** = 1 − Blaukanal der Normal Map. Die Neigung aus Rot/Grün wird auf die Terrain-Normale addiert.
+  Porosität = `porosityAtZeroRoughness` + Rauheit · `porosityAtFullRoughness` (für Nässe).
 - **dirtValue [V Shader-Code]:** Albedo × `(noise − 0,5) · 0,5 + 1` mit `noiseMap` =
   `$data/maps/textures/terrain/terrainNoise.dds` (1024², BC4), UV = Terrain-UV (0…1) × 8,2 → großflächige,
   weiche Helligkeitswolken (0,75…1,25) – das „gewolkte“ Aussehen im GE.
@@ -95,26 +98,22 @@ Code: `crates/scene/src/terrain_layers.rs` (Parsing), `crates/terrain/src/weight
   gepackt: RGBA8-Uint-Index + RGBA8-Gewicht (8 Byte/Texel = 32 MB statt 86 × 4 MB = 344 MB). Index 255 =
   Standard-Layer (Fallback wählbar ohne Neupacken). Die Shader-Schleife läuft nur über so viele Slots, wie die Map
   braucht (mapUS: 1).
-- Pixel: `textureGather` der 2×2 Nachbartexel → bis zu 4 Layer mit bilinearen Gewichten `l_j`; Diffuse aller
-  beteiligten Layer, deren Alpha `a_j` ist die Blend-Höhe. Gewichte [H, Nachbildung von `getBlendWeights`]:
-  `w_j ∝ l_j · 2^(s · (a_j − max a))`, `s = min(8c / (1 − c), 64)`, `c` = gewichteter `blendContrast`
-  (mapUS überall 0,2 → s = 2: weich, höhere Alpha-Stellen setzen sich leicht durch). CPU-Referenz mit Tests:
-  `crates/terrain/src/blend.rs` (Shader und Referenz müssen gleich bleiben). Danach dirtValue (s. o.).
-  Detail-Normalen (Rahmen T = +x, B = +z, Grün wie bei Meshes) auf die Terrain-Normale. Height-Maps der Layer werden
-  nicht mehr geladen.
+- Pixel: ein Layer je Texel, Dreieck und Überblendung wie oben. CPU-Referenz mit Tests: `crates/terrain/src/blend.rs`
+  (Shader und Referenz müssen gleich bleiben). Tragen mehrere Layer zu einem Texel bei, wählt ein fester Zufallswert nach
+  Gewicht einen aus [H]. Danach dirtValue (s. o.). Glanz aus dem Blaukanal der Normal Map, Lichtformel wie bei Meshes.
+  Height-Maps der Layer werden nicht geladen. Das Displacement mischt weiterhin bilinear.
 - **Händler-Bug (Nutzer, 2026-12-09):** Parkplatz „Axle & Tractor“ (Welt ≈ −120, −165; asphalt01/02 +
   asphaltTwigs01/02 gedithert) zeigte hart abgegrenzte 1-Texel-Blöcke. Ursache: alte Formel `Schlüssel = w + h`,
   Übergangsbreite 0,116 → praktisch harter Wechsel an jeder Texelgrenze, sobald die Layer gleich hoch sind (die
   Asphalt-Height-Maps sind fast flach, σ = 3,5/255), außerdem sprang ein Layer mit Gewicht ≈ 0 bei größerer Höhe
-  voll durch. Roter Test `terrain::blend::tests::equal_layers_blend_smoothly_across_texel` (vorher: Sprung 0,121 je
-  1/100 Texel, Übergangsbreite 0,11 Texel), `weights_sum_to_one_and_follow_linear_extremes` (Gewicht 0,5 bei
-  linearem Gewicht 0). Nachher stetig; Screenshots `target/scratch/dealer_before.png` / `dealer_after1.png`.
+  voll durch. Zwischenlösung war eine weiche Nachbildung. Seit die Engine-Formel bekannt ist: Der Übergang ist
+  tatsächlich schmal, folgt aber dem Alpha der Diffuse Map (asphalt σ 0,19, asphaltTwigs 0,37) und damit der Struktur
+  statt der Texelkante. Test `terrain::blend::tests::border_follows_the_texture_not_the_texel_edge`.
 - Ferne: Farbkarte (gewichtete Mittelfarbe der Layer aus deren Vorschaubild, 2048² mit Mips, sRGB), Überblendung
   zwischen `lodBlendStart` und `lodBlendEnd` → kein Flimmern der Index-Karte in der Ferne.
 - Layertexturen liegen im Material-Binding-Array (gleiches Laden/Cache wie Materialien, beliebige Größen/Formate).
   Ohne Binding-Arrays: nur Farbkarte bzw. einfarbig.
-- Offen: `displacementMap`, exakte `getBlendWeights`-Formel (GE-Vergleich), baryzentrisch statt bilinear,
-  `terrainDistanceWeight`. Feldboden: s. u.
+- Offen: `terrainDistanceWeight`, Porosität je Layer (fest 0,9 + Rauheit wie in mapUS), Überblendung des Displacements. Feldboden: s. u.
 
 ### Bodentexturen verwalten (Fenster „Ground Textures“)
 Code: `crates/scene/src/ground_textures.rs`, UI `crates/app/src/panels/ground_textures.rs`.
