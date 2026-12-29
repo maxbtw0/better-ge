@@ -7,6 +7,7 @@ mod decisions;
 mod dialog;
 pub(crate) use dialog::Dialog;
 mod loops;
+mod maps;
 mod replacements;
 mod upgrade;
 mod cleanup;
@@ -49,6 +50,8 @@ pub(super) struct Plan {
     /// Shop entries for several pallets at once, on an FS22 base-game scene.
     purchases: Vec<PathBuf>,
     notes: Vec<String>,
+    /// FS22 mods this one needs, with the number of files that use them. None of them exists in FS25.
+    dependencies: BTreeMap<String, usize>,
     /// Own Lua files. They do not stop the conversion.
     scripts: Vec<scripts::Script>,
     /// Leave the FS22 code active instead of taking it out of the modDesc.
@@ -123,6 +126,7 @@ impl Plan {
             notes: vec![],
             scripts: scripts::list(&meta, root)?,
             keep_scripts: false,
+            dependencies: dependencies::required(&meta),
             errors: vec![],
         };
         // Buildings are judged by the types that remain without the scripts.
@@ -160,6 +164,9 @@ impl Plan {
             let explicit = wanted.contains(&file);
             let result = (|| -> Result<()> {
                 let xml = read(&file)?;
+                for name in dependencies::foreign(&xml, root) {
+                    *plan.dependencies.entry(name).or_default() += 1;
+                }
                 let r = xml.root();
                 let kind = match xml.tag(r) {
                     "wheel" if !explicit => {
@@ -330,6 +337,16 @@ impl Plan {
             .collect()
     }
 
+    fn dependency_lines(&self) -> Vec<String> {
+        self.dependencies
+            .iter()
+            .map(|(name, files)| match files {
+                0 => t!("Check – dependency {name} removed, FS22 mods do not run in FS25"),
+                _ => t!("Check – dependency {name} removed, {files} file(s) of the mod use it"),
+            })
+            .collect()
+    }
+
     fn overview(&self, conversion_errors: usize) -> String {
         let mut lines = vec![self.summary(conversion_errors)];
         for (scene, entries) in &self.jobs {
@@ -416,6 +433,11 @@ impl Plan {
         cleanup::inherited(&mut meta, &known, &mut log)?;
         let renamed = cleanup::texts(&mut meta, &known, &mut log);
         let categories = scripts::categories(&mut meta, root, &known, &renamed, &mut log)?;
+        // The game refuses mods whose dependencies are not installed.
+        for n in meta.iter_tag("dependencies").collect::<Vec<_>>() {
+            meta.remove(n)?;
+        }
+        log.extend(self.dependency_lines());
         let mut pastures = BTreeSet::new();
         if let Some(group) = meta.find(meta.root(), "l10n") {
             let mut keys = BTreeSet::new();
@@ -679,6 +701,19 @@ impl Plan {
                 skip.insert(file);
             }
         }
+        // Plants that stay FS22 models are parts of the map.
+        let mut proposals = BTreeMap::new();
+        let mut map_parts = BTreeSet::new();
+        let mut unused = BTreeSet::new();
+        for (scene, entries) in self.jobs.iter().filter(|(_, e)| e[0].kind == Kind::Map) {
+            if let Some(p) = maps::propose(scene, entries, root, paths, old, ask)? {
+                map_parts.extend(p.kept_scenes());
+                proposals.insert(scene.clone(), p);
+            }
+        }
+        for scene in &map_parts {
+            jobs.entry(scene.clone()).or_default();
+        }
         for scene in shared.scenes.keys() {
             jobs.entry(scene.clone()).or_default();
         }
@@ -704,7 +739,9 @@ impl Plan {
             let mut roles = placeable::Roles::new();
             let kind = entries.first().map_or_else(
                 || {
-                    if building_parts.contains(scene) {
+                    if map_parts.contains(scene) {
+                        Kind::Map
+                    } else if building_parts.contains(scene) {
                         Kind::Building
                     } else {
                         Kind::Vehicle
@@ -776,7 +813,8 @@ impl Plan {
                             compat::sounds(&mut config,&entry.path,&xml,paths,root,&mut changes,&mut log)?;
                             log.push(t!("Check – test vehicle functions, wheels and animations in the game.").into());
                         }
-                        Kind::Map => log.push(t!("Check – map configuration, terrain and scripts stay unchanged.").into()),
+                        Kind::Map if proposals.contains_key(scene) => {}
+                        Kind::Map => log.push(t!("Check – map without terrain layers, configuration stays unchanged.").into()),
                     }
                     if kind != Kind::Map {
                         if let Some(c) = catalog {
@@ -791,8 +829,17 @@ impl Plan {
                     .iter()
                     .filter(|&n| xml.get_raw(n, "collisionMask").is_some())
                     .count();
+                if let Some(p) = proposals.get(scene) {
+                    let out = p.convert(&mut xml)?;
+                    log.extend(out.log);
+                    changes.extend(out.files);
+                    skip.extend(out.skip.iter().map(|f| root.join(f)));
+                    unused.extend(out.unused);
+                }
                 if kind == Kind::Building {
                     log.extend(collisions(&mut xml, &roles)?);
+                } else if kind == Kind::Map {
+                    maps::collisions(&mut xml, &mut log)?;
                 } else {
                     let mixer = !entries.is_empty() && entries.iter().all(|e|
                         matches!(e.class.as_str(), "mixerWagon" | "drivableMixerWagon"));
@@ -824,12 +871,13 @@ impl Plan {
                 {
                     return Err(t!("External FS22 scene with relative files").into());
                 }
-                let plan = resources(
+                let plan = resources_with(
                     &mut xml,
                     path.parent().unwrap(),
                     &source_root,
                     &paths.data_dir,
                     old,
+                    &|f| proposals.contains_key(scene) && changes.contains_key(f),
                 )?;
                 for (src, rel) in plan.textures {
                     extras.insert(rel, src);
@@ -1030,12 +1078,17 @@ impl Plan {
                 Ok(())
             })();
             if let Err(e) = outcome {
+                // A map brings dozens of buildings. One that cannot be converted must not cost the whole map.
+                if kind != Kind::Map && !proposals.is_empty() {
+                    log.push(t!("Error – {} was not converted and stays as in FS22: {e}", scene.display()));
+                    continue;
+                }
                 return Err(
                     t!("{}\nError in {} – {e}", log.join("\n"), scene.display()).into(),
                 );
             }
         }
-        for path in remaining {
+        for path in &remaining {
             log.push(t!("Additional I3D unchanged – {}",
                 path.strip_prefix(root)?.display()
             ))
@@ -1071,6 +1124,26 @@ impl Plan {
         );
         let mut files = Vec::new();
         collect(root, &mut files)?;
+        if !unused.is_empty() {
+            let left = maps::unused(unused, root, &files, &changes, &skip)?;
+            // Models of buildings and brushes the converter does not know: at least textures and collisions fit.
+            for path in remaining.iter().filter(|p| !left.contains(*p)) {
+                let rel = path.strip_prefix(root)?;
+                match maps::other_scene(path, root, paths, old) {
+                    Ok((bytes, plan)) => {
+                        extras.extend(plan.textures.into_iter().map(|(src, rel)| (rel, src)));
+                        log.extend(plan.notes);
+                        changes.insert(rel.to_owned(), bytes);
+                        log.push(t!("Textures and collisions of {} adjusted", rel.display()));
+                    }
+                    Err(e) => log.push(t!("Check – {} unchanged: {e}", rel.display())),
+                }
+            }
+            let size = left.iter().filter_map(|f| fs::metadata(f).ok()).map(|m| m.len()).sum::<u64>() / 1_000_000;
+            log.push(t!("{} replaced FS22 files left out ({size} MB), nothing uses them anymore", left.len()));
+            log.retain(|l| !left.iter().filter_map(|f| f.strip_prefix(root).ok()).any(|f| *l == t!("Additional I3D unchanged – {}", f.display())));
+            skip.extend(left);
+        }
         // Build the mod beside the target and rename it only once complete,
         // so that a failure never leaves a half-written mod behind.
         let staging = parent.join(format!(

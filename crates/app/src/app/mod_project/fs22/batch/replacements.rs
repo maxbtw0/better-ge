@@ -50,11 +50,13 @@ pub(super) struct Asker {
     /// Can be switched on while questions are still open.
     pub auto: std::sync::Arc<std::sync::atomic::AtomicBool>,
     decided: std::sync::Mutex<Vec<String>>,
+    /// Shows the translation of a map. Without it the suggestion is taken.
+    pub reviews: Option<std::sync::mpsc::Sender<maps::Review>>,
 }
 
 impl Asker {
     pub fn new(tx: std::sync::mpsc::Sender<Question>, auto: bool) -> Self {
-        Self { tx, auto: std::sync::Arc::new(auto.into()), decided: Default::default() }
+        Self { tx, auto: std::sync::Arc::new(auto.into()), decided: Default::default(), reviews: None }
     }
 
     pub fn ask(

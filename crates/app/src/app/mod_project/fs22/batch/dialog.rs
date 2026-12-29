@@ -1,9 +1,10 @@
 //! Window of the converter: overview, open questions one at a time, result.
 use super::*;
 use crate::dialog::{bar, dialog, Kind as Window};
-use crate::panels::widgets::{group, section, FOOTER_BUTTON};
+use crate::panels::widgets::{group, section, Thumb, Thumbs, FOOTER_BUTTON};
 use crate::theme::Theme;
 use eframe::egui::{self, vec2, RichText};
+use scene::map_upgrade::{Kind as Layer, Proposal, Region};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 
@@ -52,6 +53,9 @@ pub(crate) struct Dialog {
     selected: PathBuf,
     questions: Option<mpsc::Receiver<Question>>,
     question: Option<Question>,
+    reviews: Option<mpsc::Receiver<maps::Review>>,
+    review: Option<maps::Review>,
+    thumbs: Thumbs,
     /// Marked answer of the open question.
     answer: usize,
     asked: usize,
@@ -110,6 +114,71 @@ fn page(ui: &mut egui::Ui, theme: &Theme, id: &str, bottom: impl FnOnce(&mut egu
     });
 }
 
+/// Name column of the list and size of its pictures.
+const NAME: f32 = 150.0;
+const PICTURE: f32 = 32.0;
+
+fn picture(ui: &mut egui::Ui, theme: &Theme, thumbs: &mut Thumbs, path: Option<PathBuf>) {
+    let (rect, _) = ui.allocate_exact_size(vec2(PICTURE, PICTURE), egui::Sense::hover());
+    let radius = theme.compact_radius();
+    let load = |p: &Path| {
+        let (w, h, mut px) = render::assets::load_rgba(p, 128).ok()?;
+        // The alpha channel of ground textures is their height.
+        px.chunks_exact_mut(4).for_each(|c| c[3] = 255);
+        Some((w, h, px))
+    };
+    match path.map(|p| thumbs.get(ui.ctx(), &p, load)) {
+        Some(Thumb::Ready(id)) => egui::Image::new((id, rect.size())).corner_radius(radius).paint_at(ui, rect),
+        _ => {
+            ui.painter().rect_filled(rect, radius, theme.bg_input.c());
+        }
+    }
+}
+
+/// Old look, name and share, choice, new look.
+fn review_row(ui: &mut egui::Ui, theme: &Theme, thumbs: &mut Thumbs, p: &mut Proposal, i: usize) {
+    let row = &p.rows[i];
+    let ground = row.kind == Layer::Ground;
+    let share = row.share * 100.0;
+    let share = match share {
+        0.0 => t!("not used").to_owned(),
+        s if s < 0.01 => "< 0.01 %".to_owned(),
+        s => format!("{s:.2} %"),
+    };
+    let mut target = row.target;
+    ui.horizontal(|ui| {
+        if ground {
+            picture(ui, theme, thumbs, row.preview.clone());
+        }
+        let width = if ground { NAME - PICTURE } else { NAME };
+        ui.allocate_ui_with_layout(vec2(width, PICTURE), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let name = RichText::new(&row.name);
+            let unclear = !row.sure && row.target == row.suggested;
+            let label = ui.add(egui::Label::new(if unclear { name.color(theme.warn.c()) } else { name }).truncate());
+            if unclear {
+                label.on_hover_text(t!("No clear counterpart in FS25, please have a look."));
+            }
+            ui.label(weak(theme, share).small());
+        });
+        let rest = ui.available_width() - if ground { PICTURE + ui.spacing().item_spacing.x } else { 0.0 };
+        egui::ComboBox::from_id_salt(("fs22-review", i)).width(rest).truncate().selected_text(p.target_name(row, target)).show_ui(ui, |ui| {
+            for t in p.choices(row) {
+                ui.selectable_value(&mut target, t, p.target_name(row, t));
+            }
+        });
+        if ground {
+            picture(ui, theme, thumbs, p.preview(row));
+        }
+    });
+    let lost = p.lost_states(row);
+    if !lost.is_empty() {
+        ui.add(egui::Label::new(RichText::new(t!("Without counterpart: {}", lost.join(", "))).color(theme.warn.c()).small()).wrap());
+    }
+    p.rows[i].target = target;
+}
+
 impl Dialog {
     pub(crate) fn new(input: &Path, desc: &Path) -> Result<Self> {
         let source = if input == desc { desc.parent().unwrap() } else { input };
@@ -127,6 +196,9 @@ impl Dialog {
             dest: None,
             questions: None,
             question: None,
+            reviews: None,
+            review: None,
+            thumbs: Thumbs::default(),
             answer: 0,
             asked: 0,
             auto: Default::default(),
@@ -161,6 +233,9 @@ impl Dialog {
             if self.question.is_some() {
                 self.question_page(ui, theme);
                 Response::default()
+            } else if self.review.is_some() {
+                self.review_page(ui, theme);
+                Response::default()
             } else if self.worker.is_some() {
                 self.busy_page(ui, theme);
                 Response::default()
@@ -183,6 +258,8 @@ impl Dialog {
             let result = self.worker.take().unwrap().join().unwrap_or_else(|_| Err(t!("Conversion cancelled.").into()));
             self.questions = None;
             self.question = None;
+            self.reviews = None;
+            self.review = None;
             match result {
                 Ok(report) => self.log = Some(report),
                 Err(e) => {
@@ -200,6 +277,9 @@ impl Dialog {
                 self.remember = false;
             }
         }
+        if self.review.is_none() {
+            self.review = self.reviews.as_ref().and_then(|rx| rx.try_recv().ok());
+        }
     }
 
     /// The conversion ends at its next question, nothing has been written by then.
@@ -207,6 +287,8 @@ impl Dialog {
         self.auto.store(false, Ordering::Relaxed);
         self.question = None;
         self.questions = None;
+        self.review = None;
+        self.reviews = None;
     }
 
     fn start(&mut self, paths: &PathConfig, old: &Path) {
@@ -218,7 +300,10 @@ impl Dialog {
         };
         let Some(dest) = picked else { return };
         let (tx, rx) = mpsc::channel();
-        let asker = Asker::new(tx, self.automatic);
+        let mut asker = Asker::new(tx, self.automatic);
+        let (tx, reviews) = mpsc::channel();
+        asker.reviews = Some(tx);
+        self.reviews = Some(reviews);
         self.auto = asker.auto.clone();
         self.questions = Some(rx);
         self.asked = 0;
@@ -257,6 +342,7 @@ impl Dialog {
             },
             |ui| {
                 self.contents(ui, theme);
+                self.dependencies(ui, theme);
                 if !self.plan.scripts.is_empty() {
                     group(ui, theme, t!("Custom scripts (Lua)"), |ui| self.scripts(ui, theme));
                 }
@@ -323,6 +409,27 @@ impl Dialog {
                     }
                 }
             });
+        });
+    }
+
+    /// Other mods do not come along. Better to know that before the conversion than to look for the parts in the game.
+    fn dependencies(&self, ui: &mut egui::Ui, theme: &Theme) {
+        let list = &self.plan.dependencies;
+        if list.is_empty() {
+            return;
+        }
+        group(ui, theme, &t!("Dependencies ({})", list.len()), |ui| {
+            let text = t!("This mod needs other FS22 mods. They do not run in FS25: their parts will be missing, the entries are removed so the mod still loads.");
+            ui.add(egui::Label::new(RichText::new(text).color(theme.warn.c())).wrap());
+            for (name, files) in list {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(name).truncate());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let state = if *files > 0 { t!("used in {files} file(s)") } else { t!("only required").to_owned() };
+                        ui.label(weak(theme, state));
+                    });
+                });
+            }
         });
     }
 
@@ -398,6 +505,73 @@ impl Dialog {
             self.question = None;
         }
         ui.ctx().request_repaint();
+    }
+
+    /// Ground textures and plants of a map, to be approved before anything is written.
+    fn review_page(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let (Some(review), thumbs) = (&mut self.review, &mut self.thumbs) else { return };
+        let p = &mut review.proposal;
+        let (mut accept, mut cancel) = (false, false);
+        let open = p.rows.iter().filter(|r| !r.sure && r.target == r.suggested).count();
+        page(
+            ui,
+            theme,
+            "review",
+            |ui| {
+                footer(
+                    ui,
+                    |ui| {
+                        accept = primary(ui, theme, true, t!("Accept"));
+                        cancel = button(ui, t!("Cancel")).clicked();
+                    },
+                    |ui| {
+                        if open > 0 {
+                            ui.add(egui::Label::new(RichText::new(t!("{open} without a clear match")).color(theme.warn.c()).small()).truncate());
+                        }
+                    },
+                )
+            },
+            |ui| {
+                group(ui, theme, &t!("Terrain · {}", review.scene.display()), |ui| {
+                    let text = t!("Check what the ground textures and plants of the map become in FS25. Heights are doubled without loss, everything keeps its place.");
+                    ui.add(egui::Label::new(weak(theme, text)).wrap());
+                    let mut region = p.region();
+                    crate::panels::widgets::form_row(ui, NAME, t!("Textures of"), t!("Base-game map whose textures and plants are preferred. Changing it suggests everything anew."), |ui| {
+                        let name = |r: Region| match r {
+                            Region::Europe => t!("Europe (mapEU)"),
+                            Region::America => t!("America (mapUS)"),
+                            Region::Asia => t!("Asia (mapAS)"),
+                        };
+                        egui::ComboBox::from_id_salt("fs22-region").width(ui.available_width()).selected_text(name(region)).show_ui(ui, |ui| {
+                            for r in Region::ALL {
+                                ui.selectable_value(&mut region, r, name(r));
+                            }
+                        });
+                    });
+                    if region != p.region() {
+                        p.set_region(region);
+                    }
+                });
+                for (kind, title) in [(Layer::Ground, t!("Ground textures")), (Layer::Plant, t!("Plants"))] {
+                    group(ui, theme, title, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        for i in 0..p.rows.len() {
+                            if p.rows[i].kind == kind {
+                                review_row(ui, theme, thumbs, p, i);
+                            }
+                        }
+                    });
+                }
+            },
+        );
+        if cancel {
+            self.cancel();
+        } else if accept {
+            if let Some(r) = self.review.take() {
+                let _ = r.reply.send(r.proposal);
+            }
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
 
     fn busy_page(&mut self, ui: &mut egui::Ui, theme: &Theme) {

@@ -18,6 +18,7 @@ pub mod png_io;
 pub mod weights;
 pub mod blend;
 pub mod raster;
+pub mod upgrade;
 
 pub use gdm::{Gdm, GdmChunkCache, GdmFormat, GdmHeader, GdmImage};
 pub use grid::{Grid, Pixel};

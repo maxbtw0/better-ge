@@ -1,5 +1,22 @@
 use super::*;
 
+/// Mods the modDesc asks for.
+pub(super) fn required(meta: &Document) -> BTreeMap<String, usize> {
+    meta.iter_tag("dependency").filter_map(|n| meta.element_text(n)).map(|v| (v.trim().to_owned(), 0)).filter(|(v, _)| !v.is_empty()).collect()
+}
+
+/// Other mods whose files an XML uses (`$moddir$FS22_name/…`). Paths to the own old mod name do not count.
+pub(super) fn foreign(xml: &Document, root: &Path) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for (_, value) in xml.iter().flat_map(|n| xml.attrs(n)) {
+        let Some((name, rel)) = value.strip_prefix("$moddir$").and_then(|v| v.split_once('/')) else { continue };
+        if !name.is_empty() && !root.join(rel).exists() {
+            out.insert(name.to_owned());
+        }
+    }
+    out
+}
+
 /// Shop names of converted buildings. FS loads either the inline modDesc
 /// texts or, with l10n#filenamePrefix, only the per-language files.
 pub(super) struct L10n {
