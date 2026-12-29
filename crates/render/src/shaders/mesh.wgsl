@@ -229,7 +229,8 @@ fn vs_billboard(in: MeshIn) -> BillboardOut {
 
 const PI: f32 = 3.14159265;
 
-// GGX/Smith/Schlick (Cook-Torrance), mit π multipliziert (Sonnenintensität = Lambert-Skala wie bisher).
+// Lichtformel der Engine, gleich wie gsl_light in gsl_host.wgsl: GGX ohne 1/π (Sonnenintensität = Lambert-Skala),
+// Schlick-Sichtbarkeit, Fresnel bei rauen Nichtmetallen abgeschwächt.
 // `irr` = diffuse Bestrahlung (Standard: N·L; Baum-Shader: Licht von hinten über backfaceDiffuseScale).
 fn brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, albedo: vec3<f32>, rough: f32, metal: f32, irr: f32) -> vec3<f32> {
     return brdf_split(n, v, l, albedo, rough, metal, irr, 1.0);
@@ -239,20 +240,18 @@ fn brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, albedo: vec3<f32>, rough: f32,
 fn brdf_split(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, albedo: vec3<f32>, rough: f32, metal: f32, irr: f32, spec_scale: f32) -> vec3<f32> {
     let h = normalize(l + v);
     let ndl = max(dot(n, l), 0.0);
-    let ndv = max(dot(n, v), 1e-4);
-    let ndh = max(dot(n, h), 0.0);
-    let vdh = max(dot(v, h), 0.0);
+    let ndv = clamp(abs(dot(n, v)) + 0.00001, 0.0, 1.0);
+    let ndh = clamp(dot(n, h), 0.0, 1.0);
     let a = rough * rough;
     let a2 = a * a;
     let d0 = ndh * ndh * (a2 - 1.0) + 1.0;
-    let d = a2 / (PI * d0 * d0);
-    let k = (rough + 1.0) * (rough + 1.0) / 8.0;
-    let g = (ndv / (ndv * (1.0 - k) + k)) * (ndl / (ndl * (1.0 - k) + k));
+    let d = clamp(a2 / max(d0 * d0, 1e-8), 0.0, 150.0);
+    let k = 0.5 * a;
+    let vis = 0.25 / max((ndv * (1.0 - k) + k) * (ndl * (1.0 - k) + k), 1e-6);
     let f0 = mix(vec3<f32>(0.04), albedo, metal);
-    let f = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vdh, 5.0);
-    let spec = d * g * f / max(4.0 * ndl * ndv, 1e-4);
-    let kd = (vec3<f32>(1.0) - f) * (1.0 - metal);
-    return kd * albedo * irr + spec * (PI * ndl * spec_scale);
+    let edge = pow(1.0 - clamp(dot(v, h), 0.0, 1.0), 5.0) * mix(1.0, 0.3, a * (1.0 - metal));
+    let f = f0 + (vec3<f32>(1.0) - f0) * edge;
+    return albedo * (1.0 - metal) * (vec3<f32>(1.0) - f0) * irr + f * (d * vis * ndl * spec_scale);
 }
 
 // Oberfläche an einer UV: Grundfarbe + Alpha (je nach Alpha-Quelle/Jahreszeiten-Atlas), Normal- und Gloss-Map roh.
