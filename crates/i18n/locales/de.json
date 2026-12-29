@@ -2688,7 +2688,6 @@
  "References {done}/{}": "Referenzen {done}/{}",
  "Reflection shows only the sky": "Spiegelbild zeigt nur den Himmel",
  "Reflector": "Reflektor",
- "Refraction of the background": "Brechung des Hintergrunds",
  "Refresh": "Aktualisieren",
  "Refresh navigation mesh": "Navigationsmesh aktualisieren",
  "Regions and polygons": "Bereiche und Polygone",
@@ -4878,5 +4877,7 @@
  "“{}” removed": "„{}“ entfernt",
  "“{}” with ID {} is kept.": "„{}“ bleibt mit ID {} bestehen.",
  "… with state": "… mit Status",
- "↑ ↓ history    Tab complete    Shift+Enter new line": "↑ ↓ Verlauf    Tab ergänzen    Umschalt+Enter neue Zeile"
+ "↑ ↓ history    Tab complete    Shift+Enter new line": "↑ ↓ Verlauf    Tab ergänzen    Umschalt+Enter neue Zeile",
+ "Terrain query and refraction in one material are not supported": "Terrainabfrage und Brechung in einem Material werden nicht unterstützt",
+ "Scene behind the surface in the vertex shader": "Szene hinter der Fläche im Vertex-Shader"
 }

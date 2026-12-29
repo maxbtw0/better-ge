@@ -123,7 +123,7 @@ fn vehicle_shader_all_variations() {
     let mut errors = Vec::new();
     for v in &names {
         for alpha in [false, true] {
-            for maps in [MaterialInput { albedo: true, normal: true, gloss: true, emissive: false }, MaterialInput::default()] {
+            for maps in [MaterialInput { albedo: true, normal: true, gloss: true, emissive: false, refraction: None }, MaterialInput::default()] {
                 let custom = [("trackArray".to_string(), 1), ("lightsIntensity".to_string(), 2)];
                 let r = resolve(&xml, &MaterialShaderInput { variation: *v, parameters: &[], custom_maps: &custom, alpha_blending: alpha });
                 match compile(&xml, &r, maps, &read) {
@@ -172,7 +172,7 @@ fn coverage_report() {
         for v in &names {
             for alpha in [false, true] {
                 let r = resolve(&xml, &MaterialShaderInput { variation: *v, parameters: &[], custom_maps: &custom, alpha_blending: alpha });
-                let maps = MaterialInput { albedo: true, normal: true, gloss: true, emissive: false };
+                let maps = MaterialInput { albedo: true, normal: true, gloss: true, emissive: false, refraction: None };
                 count += 1;
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compile(&xml, &r, maps, &read)));
                 match r.unwrap_or_else(|_| Err("Absturz des Übersetzers".into())) {
@@ -262,7 +262,7 @@ fn language_semantics_gpu() {
     }
     let xml = ShaderXml::parse(MINI).unwrap();
     let resolved = resolve(&xml, &MaterialShaderInput::default());
-    let mut engine = Engine { resolved: &resolved, xml: &xml, arrays: vec![], maps: vec![], notes: vec![] };
+    let mut engine = Engine { resolved: &resolved, xml: &xml, arrays: vec![], maps: vec![], notes: vec![], terrain: false, scene: false };
     let mut em = Emitter::new(&mut engine);
     em.add(syntax::library(&lex(&source).unwrap()).unwrap(), None);
     let mut main = String::new();
@@ -322,8 +322,11 @@ fn language_semantics_gpu() {
 
 /// HLSL wie unter DX12 (Naga), einschließlich Textur-Binding-Array.
 fn to_hlsl(program: &Arc<crate::gsl::Program>) -> String {
-    let source = crate::gsl::mesh_source(true, std::slice::from_ref(program), false);
-    let module = naga::front::wgsl::parse_str(&source).unwrap();
+    hlsl(&crate::gsl::mesh_source(true, std::slice::from_ref(program), false))
+}
+
+fn hlsl(source: &str) -> String {
+    let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap();
     let mut options = naga::back::hlsl::Options { fake_missing_bindings: true, ..Default::default() };
     for (_, v) in module.global_variables.iter() {
@@ -358,7 +361,7 @@ fn basegame_programs_convert_to_hlsl() {
         let xml = ShaderXml::load(&path).unwrap();
         let custom: Vec<(String, u32)> = xml.textures.iter().map(|t| (t.name.clone(), 1)).collect();
         let r = resolve(&xml, &MaterialShaderInput { variation: None, parameters: &[], custom_maps: &custom, alpha_blending: false });
-        let maps = MaterialInput { albedo: true, normal: true, gloss: true, emissive: false };
+        let maps = MaterialInput { albedo: true, normal: true, gloss: true, emissive: false, refraction: None };
         let Ok(program) = compile(&xml, &r, maps, &reader(&base, &path)) else { continue };
         eprintln!("{name}");
         let hlsl = to_hlsl(&program);
@@ -409,7 +412,7 @@ fn base_shader_order_matches_data_flow() {
         let read = reader(&base, &path);
         for v in std::iter::once(None).chain(xml.variations.iter().map(|v| Some(v.name.as_str()))) {
             let r = resolve(&xml, &MaterialShaderInput { variation: v, parameters: &[], custom_maps: &[], alpha_blending: false });
-            let maps = MaterialInput { albedo: true, normal: true, gloss: true, emissive: false };
+            let maps = MaterialInput { albedo: true, normal: true, gloss: true, emissive: false, refraction: None };
             let mut access = Vec::new();
             for c in &xml.lod_levels[0].code_injections {
                 let inject = |_: &str| String::new();
@@ -483,4 +486,42 @@ fn insertion_points_follow_engine_order() {
 fn facing_is_zero_when_looking_straight_at_the_surface() {
     assert!(base_text().contains("float facing = 1.0 - saturate(dot(normal, viewDir));"));
     assert!(base_text().contains("return bias + (1.0 - bias) * pow(facing, power);"));
+}
+
+/// `buildingShader` blendet am Boden ins Terrain über. Ohne Terrain und im Schattenpass muss er trotzdem gültig sein.
+#[test]
+#[ignore = "benötigt das Basegame"]
+fn building_shader_blends_into_the_terrain() {
+    let Some(base) = basegame() else { return };
+    let path = base.join("data/shaders/buildingShader.xml");
+    let xml = ShaderXml::load(&path).unwrap();
+    for variation in ["terrainSampleVT", "customParallax_terrainSampleVT"] {
+        let custom: Vec<(String, u32)> = xml.textures.iter().map(|t| (t.name.clone(), 1)).collect();
+        let r = resolve(&xml, &MaterialShaderInput { variation: Some(variation), parameters: &[], custom_maps: &custom, alpha_blending: false });
+        let maps = MaterialInput { albedo: true, normal: true, gloss: true, ..Default::default() };
+        let p = compile(&xml, &r, maps, &reader(&base, &path)).unwrap_or_else(|e| panic!("{variation}: {e}"));
+        assert!(p.terrain && !p.scene, "{variation}");
+        for terrain in [false, true] {
+            hlsl(&crate::gsl::mesh_source(true, std::slice::from_ref(&p), terrain));
+        }
+    }
+}
+
+/// Mit `<Refractionmap>` liest ein durchsichtiges Material die Szene dahinter, ohne sie nicht.
+#[test]
+#[ignore = "benötigt das Basegame"]
+fn refraction_reads_the_scene_behind() {
+    let Some(base) = basegame() else { return };
+    for name in ["exhaustShader", "streamShader", "waterfallShader", "vehicleShader"] {
+        let path = base.join(format!("data/shaders/{name}.xml"));
+        let xml = ShaderXml::load(&path).unwrap();
+        let custom: Vec<(String, u32)> = xml.textures.iter().map(|t| (t.name.clone(), 1)).collect();
+        let r = resolve(&xml, &MaterialShaderInput { variation: None, parameters: &[], custom_maps: &custom, alpha_blending: true });
+        for refraction in [None, Some([0.1f32.to_bits(), 1f32.to_bits()])] {
+            let maps = MaterialInput { albedo: true, normal: true, gloss: true, emissive: false, refraction };
+            let p = compile(&xml, &r, maps, &reader(&base, &path)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(p.scene, refraction.is_some(), "{name}");
+            hlsl(&crate::gsl::mesh_source(true, std::slice::from_ref(&p), false));
+        }
+    }
 }

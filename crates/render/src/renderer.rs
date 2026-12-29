@@ -1473,6 +1473,7 @@ struct MeshShaderInputs {
     frame_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
     terrain_layout: wgpu::BindGroupLayout,
+    scene_layout: wgpu::BindGroupLayout,
     shadow_layout: wgpu::BindGroupLayout,
 }
 
@@ -1488,6 +1489,8 @@ use debug_passes::{DebugPasses, PassKind};
 
 pub(crate) struct MeshShaders {
     terrain: bool,
+    /// Blend-Pipelines lesen die Szene dahinter (Brechung), Gruppe 2 wie beim Wasser.
+    scene: bool,
     pipelines: Vec<wgpu::RenderPipeline>,
     wire: Option<wgpu::RenderPipeline>,
     hidden_highlight: wgpu::RenderPipeline,
@@ -1496,7 +1499,7 @@ pub(crate) struct MeshShaders {
 }
 
 fn build_mesh_shaders(
-    inp: &MeshShaderInputs, source: &str, terrain: bool, cache: Option<&wgpu::PipelineCache>,
+    inp: &MeshShaderInputs, source: &str, terrain: bool, scene: bool, cache: Option<&wgpu::PipelineCache>,
 ) -> MeshShaders {
     let t = Instant::now();
     let device = &inp.device;
@@ -1506,6 +1509,11 @@ fn build_mesh_shaders(
         immediate_size: 0,
     }));
     let layout = terrain_layout.as_ref().unwrap_or(&inp.mesh_layout);
+    let scene_layout = scene.then(|| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Material mit Brechung"),
+        bind_group_layouts: &[Some(&inp.frame_layout), Some(&inp.material_layout), Some(&inp.scene_layout)],
+        immediate_size: 0,
+    }));
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("mesh + GSL"), source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
     });
@@ -1514,13 +1522,14 @@ fn build_mesh_shaders(
     for pass in [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Blend] {
         for variant in CullVariant::ALL {
             debug_assert_eq!(pipelines.len(), draw_list_index(pass, variant));
+            let layout = scene_layout.as_ref().filter(|_| pass == MaterialPass::Blend).unwrap_or(layout);
             pipelines.push(mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Fill, pass, variant, cache));
         }
     }
     let (hidden_highlight, selection_wire) = selection_pipelines(device, inp.config, &inp.mesh_layout, &shader, cache);
     let wire = inp.wire.then(|| mesh_pipeline(device, inp.config, layout, &shader, wgpu::PolygonMode::Line, MaterialPass::Opaque, CullVariant::ALL[2], cache));
     tracing::debug!("{}", t!("GSL pipelines created ({:.2} s)", t.elapsed().as_secs_f32()));
-    MeshShaders { terrain, pipelines, wire, hidden_highlight, selection_wire, shadow }
+    MeshShaders { terrain, scene, pipelines, wire, hidden_highlight, selection_wire, shadow }
 }
 
 /// Wert, den ein eigener Thread baut. Der erste Zugriff wartet darauf.
@@ -2473,6 +2482,7 @@ impl SceneRenderer {
             frame_layout: self.frame_layout.clone(),
             material_layout: self.material_layout.clone(),
             terrain_layout: self.terrain_layout.clone(),
+            scene_layout: self.water_input_layout.clone(),
             shadow_layout: self.shadow.layout.clone(),
         }
     }
@@ -2539,7 +2549,7 @@ impl SceneRenderer {
 
     /// Umgebungsbild für Streulicht und Spiegelungen; `None` = eingebauter Verlauf.
     pub fn set_environment(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, cube: Option<&assets::dds::CubeMap>) -> Result<(), String> {
-        let (env, result) = match cube.map(|c| Environment::from_cube(device, queue, c)).transpose() {
+        let (env, result) = match cube.map(|c| Environment::from_cube(device, queue, c).map(|e| crate::day::DaySky::standard(device, queue, e))).transpose() {
             Ok(e) => (e, Ok(())),
             Err(e) => (None, Err(e)),
         };
@@ -3363,7 +3373,7 @@ impl SceneRenderer {
         encoder.copy_buffer_to_buffer(&self.blit_params, 0, target.blit_params(), 0, std::mem::size_of::<crate::target::BlitUniform>() as u64);
         let counts = self.settings.debug_view.counts();
         target.keep_samples = self.settings.debug_view == DebugView::QuadOverdraw;
-        let water = self.stats.water_draws > 0 && !counts && self.debug_passes.is_none();
+        let water = (self.stats.water_draws > 0 || self.refracts()) && !counts && self.debug_passes.is_none();
         if water {
             target.prepare_water_inputs(device, &self.water_input_layout);
         }
@@ -3372,9 +3382,9 @@ impl SceneRenderer {
             self.render_opaque(&mut pass);
             if !water {
                 if self.settings.wireframe {
-                    self.render_meshes(&mut pass, MaterialPass::Water);
+                    self.render_meshes(&mut pass, MaterialPass::Water, None);
                 }
-                self.render_transparent(&mut pass);
+                self.render_transparent(&mut pass, None);
             }
         }
         if water {
@@ -3382,9 +3392,15 @@ impl SceneRenderer {
             let mut pass = target.begin_water_pass(encoder);
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             pass.set_bind_group(2, inputs, &[]);
-            self.render_meshes(&mut pass, MaterialPass::Water);
-            self.render_transparent(&mut pass);
+            self.render_meshes(&mut pass, MaterialPass::Water, None);
+            self.render_transparent(&mut pass, Some(inputs));
         }
+    }
+
+    /// Sichtbare durchsichtige Materialien, die die Szene dahinter verzerren.
+    fn refracts(&self) -> bool {
+        !(self.settings.wireframe && self.wire_ok)
+            && CullVariant::ALL.iter().any(|&v| self.mesh_runs[draw_list_index(MaterialPass::Blend, v)].iter().any(|r| self.shaders.get(r.slot).is_some_and(|s| s.scene)))
     }
 
     fn render_opaque(&self, pass: &mut wgpu::RenderPass<'_>) {
@@ -3418,7 +3434,7 @@ impl SceneRenderer {
             c.draw_depth(pass);
         }
         for mp in [MaterialPass::Opaque, MaterialPass::Cutout, MaterialPass::Impostor] {
-            self.render_meshes(pass, mp);
+            self.render_meshes(pass, mp, None);
         }
 
         if let Some(d) = debug {
@@ -3455,7 +3471,8 @@ impl SceneRenderer {
         }
     }
 
-    fn render_meshes(&self, pass: &mut wgpu::RenderPass<'_>, material_pass: MaterialPass) {
+    /// `scene`: Farbe und Tiefe der deckenden Szene für Materialien mit Brechung.
+    fn render_meshes(&self, pass: &mut wgpu::RenderPass<'_>, material_pass: MaterialPass, scene: Option<&wgpu::BindGroup>) {
         for v in CullVariant::ALL {
             let k = draw_list_index(material_pass, v);
             if let Some(d) = &self.debug_passes {
@@ -3469,8 +3486,9 @@ impl SceneRenderer {
                 continue;
             }
             for run in &self.mesh_runs[k] {
-                let shaders = self.shaders.get(run.slot);
                 let wire = self.settings.wireframe && self.wire_ok;
+                let refracts = |s: &MeshShaders| s.scene && material_pass == MaterialPass::Blend && !wire;
+                let shaders = self.shaders.get(run.slot).filter(|s| scene.is_some() || !refracts(s));
                 let pipeline = match shaders {
                     Some(s) if wire => s.wire.as_ref().unwrap(),
                     Some(s) => &s.pipelines[k],
@@ -3481,6 +3499,8 @@ impl SceneRenderer {
                 pass.set_bind_group(1, &self.material_bind_group, &[]);
                 if shaders.is_some_and(|s| s.terrain) {
                     pass.set_bind_group(2, &self.terrain.as_ref().unwrap().bind_group, &[]);
+                } else if shaders.is_some_and(refracts) {
+                    pass.set_bind_group(2, scene, &[]);
                 }
                 self.draw_mesh_list(pass, k, run);
             }
@@ -3495,8 +3515,8 @@ impl SceneRenderer {
         }
     }
 
-    fn render_transparent(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.render_meshes(pass, MaterialPass::Blend);
+    fn render_transparent(&self, pass: &mut wgpu::RenderPass<'_>, scene: Option<&wgpu::BindGroup>) {
+        self.render_meshes(pass, MaterialPass::Blend, scene);
         if self.settings.debug_view.counts() {
             return;
         }

@@ -112,6 +112,19 @@ pub(crate) struct DaySky {
 
 impl DaySky {
     pub fn new(device: &wgpu::Device) -> Self {
+        Self::with_turn(device, true)
+    }
+
+    /// Standardbild des Spiels: Spiegelungen unverändert, Streulicht neu berechnet.
+    pub fn standard(device: &wgpu::Device, queue: &wgpu::Queue, cube: Environment) -> Environment {
+        let mut sky = Self::with_turn(device, false);
+        sky.add(0, cube);
+        sky.blend(device, queue, &[(0, 1.0)]);
+        sky.environment
+    }
+
+    /// `turned`: Bilder der Uhrzeiten sind gegenüber der Welt gedreht.
+    fn with_turn(device: &wgpu::Device, turned: bool) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("day blend"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/day_blend.wgsl").into()) });
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty, count: None };
         let cube = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::Cube, multisampled: false };
@@ -132,7 +145,7 @@ impl DaySky {
             layout: Some(&layout),
             module: &module,
             entry_point: Some("blend_probes"),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions { constants: &[("TURNED", turned as u8 as f64)], ..Default::default() },
             cache: None,
         });
         let texture = device.create_texture(&wgpu::TextureDescriptor {

@@ -43,6 +43,10 @@ var<private> gsl_front: bool;
 var<private> gsl_selected: bool;
 var<private> gsl_s: GslSurf;
 var<private> gsl_dbg: GslDebug;
+// Fläche relativ zur Kamera und Ableitungen je Pixel
+var<private> gsl_world: vec3f;
+var<private> gsl_world_dx: vec3f;
+var<private> gsl_world_dy: vec3f;
 
 // ---------------------------------------------------------------- Szene
 
@@ -390,6 +394,9 @@ fn gsl_begin(in: MeshOut, front: bool, mode: u32) {
     gsl_front = front;
     gsl_selected = in.color.a > 1.5;
     gsl_sun = 1.0;
+    gsl_world = in.world_pos - cam.position.xyz;
+    gsl_world_dx = dpdx(in.world_pos);
+    gsl_world_dy = dpdy(in.world_pos);
 }
 
 // Nur im Hauptpass: der Schattenpass bindet die Shadow Map nicht.

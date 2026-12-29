@@ -69,6 +69,15 @@ const FUNCTIONS: [(&str, &str, &[Ty], Ty); 28] = [
     ("bgAlphaTest", "gsl_alpha_test", &[F1], Ty::Void),
 ];
 
+/// Abfragen des Terrains im Pixel-Shader: GSL-Name, WGSL-Name, Ergebnis.
+const TERRAIN: [(&str, &str, Ty); 5] = [
+    ("getTerrainWorldspaceNormal", "gsl_terrain_normal", F3),
+    ("getTerrainDiffuse", "gsl_terrain_diffuse", F3),
+    ("getTerrainRoughness", "gsl_terrain_rough", F1),
+    ("getTerrainHeightAbsolute", "gsl_terrain_height", F1),
+    ("getHeightAboveTerrain", "gsl_terrain_above", F1),
+];
+
 pub struct Engine<'a> {
     pub resolved: &'a ResolvedShader,
     pub xml: &'a ShaderXml,
@@ -78,6 +87,10 @@ pub struct Engine<'a> {
     pub maps: Vec<String>,
     /// Vereinfachungen, die der Nutzer kennen sollte.
     pub notes: Vec<String>,
+    /// Fragt das Terrain unter der Fläche ab.
+    pub terrain: bool,
+    /// Liest die Szene hinter der Fläche.
+    pub scene: bool,
 }
 
 impl Engine<'_> {
@@ -91,6 +104,9 @@ impl Engine<'_> {
         if let Some(k) = ENGINE_MAPS.iter().position(|m| m.0 == name) {
             let kind = if self.arrays.iter().any(|a| a == ENGINE_MAPS[k].1) { TexKind::Array } else { TexKind::D2 };
             return Some(Ok(E::new(format!("{k}u"), Ty::Tex(kind))));
+        }
+        if name == "refractionMap" {
+            return Some(Ok(E::new("SCENE", Ty::Tex(TexKind::D2))));
         }
         let t = self.xml.texture(name)?;
         let kind = match t.kind.as_deref().map(str::to_ascii_lowercase).as_deref() {
@@ -130,6 +146,14 @@ impl Engine<'_> {
             } else {
                 Ok(Some(E::new("vec4f(0.0)", F4)))
             };
+        }
+        if k == "SCENE" {
+            if vertex {
+                return Err(t!("Scene behind the surface in the vertex shader").into());
+            }
+            self.scene = true;
+            let uv = coerce(a.get(2).ok_or(t!("Texture coordinate missing"))?.clone(), &F2)?.s;
+            return Ok(Some(E::new(format!("gsl_scene({uv})"), F4)));
         }
         let float = |e: &E| coerce(e.clone(), &F1).map(|e| e.s);
         match name {
@@ -231,6 +255,19 @@ impl Host for Engine<'_> {
         if let Some((_, wgsl, params, ret)) = FUNCTIONS.iter().find(|f| f.0 == name && f.2.len() == args.len()) {
             let args: Result<Vec<String>, String> = args.iter().zip(*params).map(|(a, t)| coerce(a.clone(), t).map(|e| e.s)).collect();
             return Some(args.map(|a| E::new(format!("{wgsl}({})", a.join(", ")), ret.clone())).map_err(|e| format!("{name}: {e}")));
+        }
+        if let Some((_, wgsl, ty)) = TERRAIN.iter().find(|t| t.0 == name).filter(|_| !vertex) {
+            // Position relativ zur Kamera; ohne sie gilt die der Fläche. Letztes Argument der Höhen: Anteil des Displacements.
+            let at = args.iter().find(|a| a.ty == F3).map_or("gsl_world".into(), |a| a.s.clone());
+            let displaced = match args.last().filter(|_| *ty == F1 && !name.ends_with("Roughness")) {
+                Some(a) => match coerce(a.clone(), &F1) {
+                    Ok(e) => format!(", {}", e.s),
+                    Err(e) => return Some(Err(format!("{name}: {e}"))),
+                },
+                None => String::new(),
+            };
+            self.terrain = true;
+            return Some(Ok(E::new(format!("{wgsl}({at}{displaced})"), ty.clone())));
         }
         if name == "getLinearSceneDepth" {
             // Tiefe der Szene hinter durchsichtigen Flächen: gilt als unendlich weit weg.
