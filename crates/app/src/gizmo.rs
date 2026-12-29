@@ -473,13 +473,36 @@ pub struct Target {
     pub parent_world: Mat4,
 }
 
+/// Das Ziel wird beim Start festgelegt. Eine Punktauswahl darf niemals die Nodes mitbewegen.
+#[derive(Clone, Debug)]
+pub enum Targets {
+    Nodes(Vec<Target>),
+    Point(crate::spline_overlay::PointMove),
+}
+
+impl Targets {
+    pub fn nodes(&self) -> &[Target] {
+        match self {
+            Self::Nodes(nodes) => nodes,
+            Self::Point(_) => &[],
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Nodes(_) => t!("Transform"),
+            Self::Point(_) => t!("Move spline point"),
+        }
+    }
+}
+
 /// Laufender Zieh-Vorgang.
 #[derive(Clone, Debug)]
 pub struct DragState {
     pub handle: Handle,
     /// Gizmo-Lage beim Start (bleibt während des Ziehens fest).
     pub frame: GizmoFrame,
-    pub targets: Vec<Target>,
+    pub targets: Targets,
     start_mouse: Vec2,
     /// Achsparameter (Move/Scale) bzw. Ebenen-Treffpunkt (Plane) beim Start.
     start_param: f32,
@@ -510,7 +533,7 @@ fn wrap_pi(a: f32) -> f32 {
 }
 
 impl DragState {
-    pub fn new(handle: Handle, frame: GizmoFrame, targets: Vec<Target>, view: &View, mouse: Vec2) -> DragState {
+    pub fn new(handle: Handle, frame: GizmoFrame, targets: Targets, view: &View, mouse: Vec2) -> DragState {
         let ray = view.ray(mouse);
         let mut d = DragState {
             handle,
@@ -900,7 +923,7 @@ mod tests {
     }
 
     fn drag(handle: Handle, frame: GizmoFrame, view: &View, from: Vec2, to: Vec2) -> Op {
-        let mut d = DragState::new(handle, frame, Vec::new(), view, from);
+        let mut d = DragState::new(handle, frame, Targets::Nodes(Vec::new()), view, from);
         // Zwischenschritte, damit die Winkel-Akkumulation wie beim echten Ziehen läuft
         let mut op = None;
         for k in 1..=10 {
@@ -996,7 +1019,7 @@ mod tests {
         let start = Vec3::new(0.5, 0.0, 0.5) * f.radius;
         let from = view.project(start).unwrap();
         let to = view.project(start + Vec3::new(1.26, 0.0, -0.74)).unwrap();
-        let mut d = DragState::new(Handle::Plane(1), f, Vec::new(), &view, from);
+        let mut d = DragState::new(Handle::Plane(1), f, Targets::Nodes(Vec::new()), &view, from);
         let op = d.update(&view, to, &SnapSettings::default(), false).unwrap();
         let Op::Translate(w) = op else { panic!() };
         assert!(approx(w, Vec3::new(1.26, 0.0, -0.74), 1e-3), "{w}");
@@ -1012,7 +1035,7 @@ mod tests {
             let a = deg.to_radians();
             view.project(Vec3::new(a.cos(), 0.0, -a.sin()) * f.radius).unwrap()
         };
-        let mut d = DragState::new(Handle::Rotate(1), f, Vec::new(), &view, ring(0.0));
+        let mut d = DragState::new(Handle::Rotate(1), f, Targets::Nodes(Vec::new()), &view, ring(0.0));
         let mut op = None;
         for k in 1..=27 {
             op = d.update(&view, ring(k as f32 * 10.0), &SnapSettings::default(), false);
@@ -1031,7 +1054,7 @@ mod tests {
         let view = view_looking_at(Vec3::new(10.0, 0.0, 0.0), Vec3::ZERO);
         let f = frame_at(&view, Mat4::IDENTITY, GizmoSpace::World);
         let grab = view.project(Vec3::new(0.0, 0.0, f.radius)).unwrap();
-        let mut d = DragState::new(Handle::Rotate(1), f, Vec::new(), &view, grab);
+        let mut d = DragState::new(Handle::Rotate(1), f, Targets::Nodes(Vec::new()), &view, grab);
         assert!(d.screen_tangent.is_some());
         let op = d.update(&view, grab + Vec2::new(0.0, RADIUS_PX * 0.5), &SnapSettings::default(), false);
         let Some(Op::Rotate { angle_deg, .. }) = op else { panic!() };
