@@ -127,6 +127,9 @@ Code: `crates/scene/src/ground_textures.rs`, UI `crates/app/src/panels/ground_te
   (color, softness, materialId, aiDriveCost) [V].
 
 ## Feldboden (`DetailLayer` mit `groundDetail`, densityMap_ground)
+Siehe [Die elf Bodenkanäle](ground-detail.md) für die vollständige Wertetabelle, den
+Winkelcode 7, die temporäre Spray-Maske, die Lua-Zugriffe und den interaktiven Rechner.
+
 Code: `crates/scene/src/terrain_layers.rs` (`OverlayLayer`, `CombinedOverlayLayer`, `GroundDetailDef`),
 `crates/app/src/terrain_tex.rs` (`ground_descs`, Laden), `crates/render/src/terrain_textures.rs` (GPU),
 `crates/render/src/shaders/terrain.wgsl` (`ground_detail`). Testmap: T9 (`docs/ge-tests.md`).

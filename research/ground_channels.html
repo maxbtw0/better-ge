@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LS25 · Bodenkanäle der mapUS</title>
+<style>
+*{box-sizing:border-box}
+body{max-width:1040px;margin:auto;padding:32px 16px 70px;background:#f3f4ed;color:#1c342e;font:16px/1.5 system-ui,sans-serif}
+h1,h2,p{margin:0 0 10px}
+h1{font-size:clamp(28px,5vw,43px);letter-spacing:-.04em}
+h2{font-size:21px}
+small,.hint{color:#4b625b;font-size:14px}
+section{margin-top:20px;padding:clamp(12px,3vw,26px);background:white;border:1px solid #d6dfd8;border-radius:14px}
+button,input,select{font:inherit;color:inherit;background:white;border:1px solid #bdccc3;border-radius:7px;padding:7px 10px}
+button,select{cursor:pointer}
+button:hover{outline:2px solid #388570}
+.controls,.examples,.pair{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+.controls label{flex:1 1 124px;font-size:14px;font-weight:600;min-width:0}
+.controls label:nth-child(2),.controls label:nth-child(4){flex-grow:1.75;flex-basis:185px}
+input,select{display:block;width:100%;margin-top:5px;font-weight:400;font-size:16px}
+.examples{margin:16px 0;font-size:14px}
+.grid{display:grid;grid-template-columns:repeat(11,1fr);gap:clamp(2px,0.6vw,7px);text-align:center}
+.grid span{font-size:14px;font-weight:bold;color:var(--ink);background:var(--bg);border-radius:6px;padding:5px 0}
+.grid button{padding:6px 0;border:none;color:var(--ink);background:var(--bg);font-size:clamp(11px,2vw,14px)}
+.grid b{display:block;font:600 clamp(18px,4vw,27px)/1.6 monospace}
+.grid [aria-pressed=true]{color:white;background:var(--ink)}
+.w{--ink:#235a93;--bg:#e6f0fa}
+.s{--ink:#126652;--bg:#e3f3ec}
+.a{--ink:#624695;--bg:#f1ebfc}
+.g{--ink:#89480f;--bg:#fcf1da}
+#result{font-weight:650;font-size:20px;margin-top:16px}
+#note{color:#86430a}
+code{font-size:14px;overflow-wrap:anywhere}
+.pair{align-items:center;margin-top:10px}
+.pair>div{flex:1 1 240px;min-width:0}
+.scroll{overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+td,th{border-bottom:1px solid #e3ebe5;text-align:left;vertical-align:top;padding:7px}
+th{color:#4b625e}
+tr.current{background:#e3f3ec}
+td button{font-weight:bold;padding:3px 8px;white-space:nowrap}
+#angleView{width:98px;height:98px;border-radius:50%;border:5px solid #f1ebfc;background:repeating-linear-gradient(90deg,#8773a9 0px 3px,#ede7f7 3px 10px)}
+details{margin-top:16px}
+summary{cursor:pointer;font-weight:600}
+@media(max-width:600px){body{padding:16px 6px}td,th{padding:5px}.grid span{font-size:12px}#angleView{width:68px;height:68px}}
+</style>
+<header>
+<small>LS25 &nbsp; / &nbsp; mapUS &nbsp; / &nbsp; terrainDetail 614 &nbsp; / &nbsp; 4096 × 4096 Pixel</small>
+<h1>Die elf Bodenkanäle</h1>
+<p>Wähle einen Bodentyp oder ändere einzelne Bits. Jede Gruppe lässt sich unabhängig bearbeiten.</p>
+</header>
+<section>
+<div class="controls">
+<label>Pixelwert (0–2047)<input id="raw" type="number" min="0" max="2047" required></label>
+<label>Bodentyp<select id="ground"></select></label>
+<label>Winkel<select id="angle"></select></label>
+<label>Auftrag<select id="spray"></select></label>
+<label>Wasser<select id="water"></select></label>
+</div>
+<div class="examples">
+<button data-v="2">Gegrubbert</button><button data-v="66">Gegrubbert · 90°</button>
+<button data-v="164">Pflug · 45° · Dünger</button><button data-v="519">Saat · Kalk</button>
+<button data-v="1033">Gepflanzt · nass</button><button data-v="0">Leeren</button>
+</div>
+<div class="grid" id="bits">
+<span class="w" title="Wasser">W</span><span class="s" style="grid-column:span 3">Auftrag</span>
+<span class="a" style="grid-column:span 3">Winkel</span><span class="g" style="grid-column:span 4">Boden</span>
+</div>
+<div id="result" aria-live="polite"></div>
+<div id="note"></div>
+<div class="pair">
+<div>
+<p id="formula"></p>
+<p id="stats" class="hint"></p>
+<small>Oben steht die Kanalnummer, unten der Bitwert. Die Häufigkeiten zählen den kompletten Pixelwert in den ausgelieferten Karten. Es werden keine Dateien verändert.</small>
+</div>
+<aside id="angleView" role="img"></aside>
+</div>
+</section>
+<section>
+<h2>Vom Rohwert zur Darstellung</h2>
+<p id="layers"></p>
+<p id="info"></p>
+<p id="rotation"></p>
+<details open><summary>Passende DistanceTexture-Einträge</summary>
+<div id="distance"></div>
+<small>Vergleich der XML-Muster mit Boden, Winkel und Auftrag. Die Reihenfolge bei mehreren Treffern ist in der Engine ungeklärt. Das Wasserbit fehlt in den Mustern.</small></details>
+</section>
+<section>
+<h2>Alle Bodentypen</h2>
+<p class="hint">Klicke auf eine Nummer, um nur die vier Bodenbits zu ändern. Die übrigen sieben Bits bleiben erhalten.</p>
+<div class="scroll"><table>
+<thead><tr><th>Wert</th><th>Bits 3–0</th><th>i3d-Option</th><th>Bedeutung</th><th>Overlay</th><th>Pixelwert</th></tr></thead>
+<tbody id="rows"></tbody>
+</table></div>
+</section>
+<section>
+<h2>Woran erkennt man ein Feld?</h2>
+<p>Die Standardkarte mapUS enthält anfangs nur Nullen in der Boden-GDM. Beim Laden schreibt das Spiel Feldzustände über die Feldverwaltung. Die Feldgrenze selbst ist ein eigenes Polygon.</p>
+<p>Die Auftragsart und die Düngestufe sind getrennt. Auch der Pflugbedarf, der Kalkbedarf, die Walzstufe und der Feldtyp liegen außerhalb dieser elf Bits. Wasser zeigt hier nur an, ob die Bodenoberfläche als nass markiert ist.</p>
+<small>Quellen · mapUS.i3d, Zeilen 9514–9578 · maps_fieldGround.xml · FieldGroundSystem.lua · FSDensityMapUtil.lua · terrainShader.xml · docs/format/ground-detail.md</small>
+</section>
+<script>
+const data=/*DATA*/null;
+const el=id=>document.getElementById(id);
+const fmt=n=>n.toLocaleString("de-DE");
+const names=["Kein Feldboden","Stoppelbearbeitung","Gegrubbert","Saatbett","Gepflügt","Gewalztes Saatbett","Dämme","Gesät","Direktsaat","Gepflanzt","Besäte Dämme","Walzenspuren","Erntereif","Erntereif (andere)","Gras","Gemähtes Gras"];
+const sprays=["Kein Auftrag","Dünger","Mist","Gülle","Kalk","Strohhäcksel","Maishäcksel","Arbeitsmaske"];
+const deg=i=>fmt(i*22.5)+"°";
+const selects=["ground","angle","spray","water"];
+const options=[names,Array.from({length:8},(_,i)=>deg(i)),sprays,["Aus","An"]];
+const offsets=[0,4,7,10], masks=[15,7,7,1];
+const switches=[],rows=[];
+let value=2;
+selects.forEach((id,j)=>{
+ options[j].forEach((label,i)=>el(id).add(new Option(i+" · "+label,i)));
+ el(id).onchange=e=>show((value&~(masks[j]<<offsets[j]))|(+e.target.value<<offsets[j]));
+});
+for(let i=10;i>=0;i--){
+ const b=document.createElement("button");
+ b.className=i===10?"w":i>=7?"s":i>=4?"a":"g";
+ b.title="Kanal "+i+" umschalten";
+ b.setAttribute("aria-label",b.title);
+ b.append("K"+i,document.createElement("b"),String(1<<i));
+ b.onclick=()=>show(value^(1<<i));
+ el("bits").append(b);
+ switches[i]=b;
+}
+names.forEach((name,i)=>{
+ const row=el("rows").insertRow(),b=document.createElement("button");
+ b.textContent=i;
+ b.onclick=()=>show((value&~15)|i);
+ row.insertCell().append(b);
+ for(const text of [i.toString(2).padStart(4,"0"),data.groups[0][i]??"–",name,data.overlays[0][i-1]??"–"])
+  row.insertCell().textContent=text;
+ rows.push([row,row.insertCell()]);
+});
+function show(v){
+ value=v;
+ const fields=offsets.map((o,i)=>(v>>o)&masks[i]);
+ const [g,a,s,w]=fields;
+ el("raw").value=v;
+ selects.forEach((id,i)=>el(id).value=fields[i]);
+ switches.forEach((b,i)=>{
+   const bit=(v>>i)&1;
+   b.setAttribute("aria-pressed",String(Boolean(bit)));
+   b.firstElementChild.textContent=bit;
+ });
+ el("result").textContent=names[g]+" · "+deg(a)+" · "+sprays[s]+" · Wasser "+(w?"an":"aus");
+ el("formula").textContent=v+" = "+g+" + 16 × "+a+" + 128 × "+s+" + 1024 × "+w;
+ const alerts=[];
+ if(s===7) alerts.push("7 ist für interne Filter reserviert und kein regulärer Auftrag.");
+ if(a===7) alerts.push("Die i3d nennt −177,5°. Lua und Shader ergeben 157,5° in der UV-Drehung.");
+ if(!g&&v) alerts.push("Bodentyp 0 mit weiteren gesetzten Bits.");
+ el("note").textContent=alerts.join(" ");
+ el("stats").textContent=Object.entries(data.counts).map(([m,c])=>m+" · "+fmt(c[v]??0)+" Pixel").join("  /  ");
+ el("angleView").style.transform="rotate("+a*22.5+"deg)";
+ el("angleView").setAttribute("aria-label","Schematische Linienrichtung "+deg(a));
+ el("layers").textContent="Bodenebene "+(data.overlays[0][g-1]??"–")+" · Auftragsebene "+(data.overlays[1][s-1]??"–");
+ const status=g===0?"Kein GroundType-Overlay.":g<=6?"Im Bereich sowable (1–6).":g<=10?"Im Bereich sowing (7–10).":"Außerhalb der beiden Saatbereiche.";
+ el("info").textContent=status+" "+(w?"Das Wasserbit aktiviert den Nässeeffekt.":"Das Wasserbit ist aus. Regen kann den Boden zusätzlich beeinflussen.");
+ el("rotation").textContent="Winkelcode "+a+" · UV-Drehung "+deg(a)+" · i3d-Name "+(data.groups[1][a]??"nicht angegeben")+". Der Kreis zeigt das Winkelraster schematisch.";
+ const hits=data.distances.filter(([pattern])=>pattern.split(";").every((x,i)=>x==="*"||Number(x)===fields[i]));
+ el("distance").replaceChildren();
+ if(!hits.length) el("distance").textContent="Kein passendes Muster in der XML.";
+ for(const [pattern,id,file] of hits){
+  const line=document.createElement("div"),code=document.createElement("code");
+  code.textContent=pattern+" → "+id+" · "+file;
+  line.append(code);
+  el("distance").append(line);
+ }
+ rows.forEach(([row,cell],i)=>{row.className=g===i?"current":"";cell.textContent=(v&~15)|i});
+}
+el("raw").oninput=e=>{if(e.target.validity.valid) show(e.target.valueAsNumber)};
+el("raw").onchange=()=>show(value);
+document.querySelectorAll("[data-v]").forEach(b=>b.onclick=()=>show(+b.dataset.v));
+show(value);
+</script>
+</html>

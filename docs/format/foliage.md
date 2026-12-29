@@ -39,6 +39,8 @@ Pixelwert = `typeIndex | (state << numTypeIndexChannels)` [V]
 Einzeltyp-Layer (`numTypeIndexChannels="0"`): Pixel = Zustand direkt (decoBush 4 Bit/2048², weed 4 Bit, stone 3 Bit) [V].
 
 ## DetailLayer (Boden) → GDM
+Details zu `terrainDetail` und allen vier Gruppen in [Die elf Bodenkanäle](ground-detail.md).
+
 - `terrainDetail` → densityMap_ground.gdm, 11 Kanäle. `<Group name firstChannel numChannels>` definiert Bitfelder:
   GroundType 0–3, GroundAngle 4–6, Spraytype 7–9, Water 10. `<Option value name>` = Werte (z. B. 2 = Cultivated) [GE, T3].
   `combinedValuesChannels="0 4 0;4 3 0;7 3 0;10 1 0"` = dieselben Felder (firstChannel numChannels ?) [H].
