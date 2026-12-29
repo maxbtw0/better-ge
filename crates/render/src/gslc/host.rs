@@ -44,7 +44,7 @@ const FUNCTIONS: [(&str, &str, &[Ty], Ty); 28] = [
     ("bgNormalize", "gsl_normalize", &[F3], F3),
     ("bgProject", "gsl_project", &[F3], F4),
     ("bgFresnel", "gsl_fresnel_spec", &[F3, F1, F1], F3),
-    ("bgEnvBrdf", "gsl_env_brdf", &[F3, F1, F1], F3),
+    ("bgEnvBrdf", "env_brdf", &[F3, F1, F1], F3),
     ("bgSpecular", "gsl_specular", &[F3, F1, F1, F1, F1, F1, F1], F3),
     ("bgSurface", "gsl_surface", &[F3, F3, F3, F3, F1, F1, F1, F1, F1, F1, F3, F3], Ty::Void),
     ("bgSurfaceDiffuse", "gsl_surface_diffuse", &[], F3),
@@ -70,10 +70,11 @@ const FUNCTIONS: [(&str, &str, &[Ty], Ty); 28] = [
 ];
 
 /// Abfragen des Terrains im Pixel-Shader: GSL-Name, WGSL-Name, Ergebnis.
-const TERRAIN: [(&str, &str, Ty); 5] = [
+const TERRAIN: [(&str, &str, Ty); 6] = [
     ("getTerrainWorldspaceNormal", "gsl_terrain_normal", F3),
     ("getTerrainDiffuse", "gsl_terrain_diffuse", F3),
     ("getTerrainRoughness", "gsl_terrain_rough", F1),
+    ("getTerrainPorosity", "gsl_terrain_porosity", F1),
     ("getTerrainHeightAbsolute", "gsl_terrain_height", F1),
     ("getHeightAboveTerrain", "gsl_terrain_above", F1),
 ];
@@ -259,7 +260,7 @@ impl Host for Engine<'_> {
         if let Some((_, wgsl, ty)) = TERRAIN.iter().find(|t| t.0 == name).filter(|_| !vertex) {
             // Position relativ zur Kamera; ohne sie gilt die der Fläche. Letztes Argument der Höhen: Anteil des Displacements.
             let at = args.iter().find(|a| a.ty == F3).map_or("gsl_world".into(), |a| a.s.clone());
-            let displaced = match args.last().filter(|_| *ty == F1 && !name.ends_with("Roughness")) {
+            let displaced = match args.last().filter(|_| *ty == F1 && name.contains("Height")) {
                 Some(a) => match coerce(a.clone(), &F1) {
                     Ok(e) => format!(", {}", e.s),
                     Err(e) => return Some(Err(format!("{name}: {e}"))),

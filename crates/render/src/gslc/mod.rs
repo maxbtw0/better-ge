@@ -707,6 +707,8 @@ fn gsl_terrain_at(p: vec3f) -> GslGround {
 fn gsl_terrain_normal(p: vec3f) -> vec3f { return gsl_terrain_at(p).normal; }
 fn gsl_terrain_diffuse(p: vec3f) -> vec3f { return gsl_terrain_at(p).color; }
 fn gsl_terrain_rough(p: vec3f) -> f32 { return gsl_terrain_at(p).roughness; }
+// Wie in terrain.wgsl: mapUS hat überall 0,9 plus Rauheit.
+fn gsl_terrain_porosity(p: vec3f) -> f32 { return 0.9 + gsl_terrain_at(p).roughness; }
 fn gsl_terrain_height(p: vec3f, displaced: f32) -> f32 {
     let g = gsl_terrain_at(p);
     return g.height + g.displacement * displaced;
@@ -718,6 +720,7 @@ fn gsl_terrain_above(p: vec3f, displaced: f32) -> f32 {
 fn gsl_no_terrain_normal(p: vec3f) -> vec3f { return vec3f(0.0, 1.0, 0.0); }
 fn gsl_no_terrain_diffuse(p: vec3f) -> vec3f { return vec3f(0.0); }
 fn gsl_no_terrain_rough(p: vec3f) -> f32 { return 1.0; }
+fn gsl_no_terrain_porosity(p: vec3f) -> f32 { return 1.0; }
 fn gsl_no_terrain_height(p: vec3f, displaced: f32) -> f32 { return -1e4; }
 fn gsl_no_terrain_above(p: vec3f, displaced: f32) -> f32 { return 1e4; }
 "#;
