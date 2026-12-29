@@ -11,8 +11,10 @@ use crate::environment::Environment;
 /// Zustand der Vorschau, von der App aus `scene::environment::View` gefüllt.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DayPreview {
-    /// Faktor auf die Bildhelligkeit vor der Farbkorrektur.
+    /// Faktor auf die Bildhelligkeit vor der Farbkorrektur, geschätzt. Gilt, solange nicht am Bild gemessen wird.
     pub exposure: f32,
+    /// Belichtung am fertigen Bild messen.
+    pub auto_exposure: Option<crate::exposure::AutoExposure>,
     /// Je Schatten, Mitten, Lichter: Sättigung, Kontrast, Gamma, Verstärkung.
     pub grading: [[f32; 4]; 12],
     pub shadows_max: f32,
@@ -38,6 +40,7 @@ impl Default for DayPreview {
     fn default() -> Self {
         Self {
             exposure: 1.0,
+            auto_exposure: None,
             grading: [[1.0; 4]; 12],
             shadows_max: 0.09,
             highlights_min: 0.5,

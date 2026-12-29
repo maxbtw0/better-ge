@@ -384,7 +384,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
         let aspect = rect.width() / rect.height();
         let time = ui.input(|i| i.time) as f32;
         // Auch bei ruhender Kamera braucht sichtbares Wasser laufend neue Shader-Zeit.
-        if st.stats.water_draws > 0 || st.stats.animated_shader || st.stats.shadows_outdated {
+        if st.stats.water_draws > 0 || st.stats.animated_shader || st.stats.adapting || st.stats.shadows_outdated {
             ui.ctx().request_repaint();
         }
         painter.add(egui_wgpu::Callback::new_paint_callback(

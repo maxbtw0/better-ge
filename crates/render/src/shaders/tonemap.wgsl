@@ -1,19 +1,42 @@
-// Farbkurve der Anzeige (blit.wgsl und common.wgsl): ACES nach Stephen Hill mit Belichtung 1,5. Kurve und Belichtung an
-// den Referenz- und Shader-Kugeln der Testszene T14a gegen den GIANTS Editor gemessen (docs/ge-tests.md). Die Matrizen
-// lassen gesättigte Farben ineinanderlaufen: kräftiges Gelb wird etwas orange. Umkehrung: render::renderer::inverse_aces.
-const EXPOSURE: f32 = 1.5;
+// Farbkurve der Anzeige (blit.wgsl, common.wgsl, icon.wgsl): Filmkurve in der Rechnung der Engine im Farbraum AP1, 18 % Grau
+// bleibt 18 % Grau. Ihre fünf Werte gibt das Programm vor. Sie sind an elf Aufnahmen aus dem GIANTS Editor angepasst
+// (docs/ge-tests.md): Steigung und Fuß eindeutig, Schulter und Weiß nur schwach bestimmt. Umkehrung: render::film.
+const FILM_SLOPE: f32 = 0.95;
+const FILM_TOE_SCALE: f32 = 0.56;        // 1 − Fuß 0,44
+const FILM_SHOULDER_SCALE: f32 = 0.36;   // 1 + Weiß 0,24 − Schulter 0,88
+const FILM_WHITE: f32 = 1.24;
+// Aus den Werten oben, als Zehnerlogarithmus der Helligkeit
+const FILM_TOE_MATCH: f32 = -0.25755018;
+const FILM_STRAIGHT_MATCH: f32 = 0.84702387;
+const FILM_SHOULDER_MATCH: f32 = 0.07929192;
 
-fn tonemap_aces(color: vec3<f32>) -> vec3<f32> {
-    let c = color * EXPOSURE;
-    let v = max(vec3<f32>(
-        dot(c, vec3<f32>(0.59719, 0.35458, 0.04823)),
-        dot(c, vec3<f32>(0.07600, 0.90834, 0.01566)),
-        dot(c, vec3<f32>(0.02840, 0.13383, 0.83777)),
-    ), vec3<f32>(0.0));
-    let t = (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.4329510) + 0.238081);
-    return clamp(vec3<f32>(
-        dot(t, vec3<f32>(1.60475, -0.53108, -0.07367)),
-        dot(t, vec3<f32>(-0.10208, 1.10813, -0.00605)),
-        dot(t, vec3<f32>(-0.00327, -0.07276, 1.07602)),
-    ), vec3<f32>(0.0), vec3<f32>(1.0));
+const AP1_LUMA: vec3f = vec3f(0.2722287, 0.6740818, 0.0536895);
+
+fn srgb_to_ap1(c: vec3f) -> vec3f {
+    return vec3f(
+        dot(c, vec3f(0.613191, 0.339512, 0.047366)),
+        dot(c, vec3f(0.070207, 0.916336, 0.013450)),
+        dot(c, vec3f(0.020619, 0.109567, 0.869607)),
+    );
+}
+
+fn ap1_to_srgb(c: vec3f) -> vec3f {
+    return vec3f(
+        dot(c, vec3f(1.704791, -0.621690, -0.083242)),
+        dot(c, vec3f(-0.130264, 1.140828, -0.010550)),
+        dot(c, vec3f(-0.024009, -0.129000, 1.153248)),
+    );
+}
+
+fn film(color: vec3f) -> vec3f {
+    var c = max(srgb_to_ap1(color), vec3f(0.0));
+    c = mix(vec3f(dot(c, AP1_LUMA)), c, 0.96);
+    let l = log2(max(c, vec3f(1e-6))) * 0.30103;
+    let line = FILM_SLOPE * (l + FILM_STRAIGHT_MATCH);
+    let toe = 2.0 * FILM_TOE_SCALE / (1.0 + exp(-2.0 * FILM_SLOPE / FILM_TOE_SCALE * (l - FILM_TOE_MATCH)));
+    let shoulder = FILM_WHITE - 2.0 * FILM_SHOULDER_SCALE / (1.0 + exp(2.0 * FILM_SLOPE / FILM_SHOULDER_SCALE * (l - FILM_SHOULDER_MATCH)));
+    let t = smoothstep(vec3f(FILM_TOE_MATCH), vec3f(FILM_SHOULDER_MATCH), l);
+    var o = mix(select(line, toe, l < vec3f(FILM_TOE_MATCH)), select(line, shoulder, l > vec3f(FILM_SHOULDER_MATCH)), t);
+    o = mix(vec3f(dot(o, AP1_LUMA)), o, 0.93);
+    return clamp(ap1_to_srgb(max(o, vec3f(0.0))), vec3f(0.0), vec3f(1.0));
 }

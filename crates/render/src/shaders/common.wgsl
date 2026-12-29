@@ -483,7 +483,7 @@ fn debug_view() -> u32 {
 // Für alles außer Debug-Oberflächen: bei aktiver Debug-Ansicht das Tonemapping des Blits hier vorwegnehmen.
 fn post_tonemap(c: vec3<f32>) -> vec3<f32> {
     if (cam.debug.x > 0.5) {
-        return tonemap_aces(c);
+        return film(c);
     }
     return c;
 }
@@ -605,9 +605,9 @@ fn debug_shade(v: u32, d: DebugIn) -> vec3<f32> {
         case 7u: { c = d.vertex_color.rgb; }
         case 8u: { c = vec3<f32>(d.vertex_color.a); }
         case 9u: { c = select(d.lit, magenta, d.alpha_mode >= 1u); }
-        case 10u: { c = tonemap_aces(sun * d.irr * d.shadow + local_diffuse(d.world_pos, d.normal)); }
-        case 11u: { c = tonemap_aces(d.spec); }
-        case 12u: { c = tonemap_aces(d.indirect); }
+        case 10u: { c = film(sun * d.irr * d.shadow + local_diffuse(d.world_pos, d.normal)); }
+        case 11u: { c = film(d.spec); }
+        case 12u: { c = film(d.indirect); }
         case 13u: {
             // Beleuchtetes Bild mal Stufenfarbe, dahinter ungefärbt. Der GE hat noch eine fünfte Stufe (Magenta).
             // [V T23: Rot, Gelb, Blau, Magenta; H: Grün, die Stufe lag zwischen den Messpunkten]

@@ -16,5 +16,5 @@ fn fs_icon(in: VsOut) -> @location(0) vec4<f32> {
     if (a < 0.002) { return vec4f(0.0); }
     var c = on_black / a;
     c -= min(c * 0.68, vec3f(0.16)) * contact_occlusion(p, vec2f(dims));
-    return vec4f(tonemap_aces(c) * a, a);
+    return vec4f(film(c) * a, a);
 }

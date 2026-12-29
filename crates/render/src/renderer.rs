@@ -85,7 +85,7 @@ impl RenderSettings {
             return self.clear_color;
         }
         let display = Vec3::splat(srgb_to_linear(self.viewport_grey));
-        let c = if self.debug_view == DebugView::Standard { inverse_aces(display) } else { display };
+        let c = if self.debug_view == DebugView::Standard { crate::film::inverse(display) } else { display };
         [c.x as f64, c.y as f64, c.z as f64, 1.0]
     }
 }
@@ -301,23 +301,6 @@ fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
-/// Umkehrung von `tonemap_aces` (tonemap.wgsl): Linearwert, der nach dem Tonemapping die lineare Farbe `y` ergibt.
-/// Damit erscheinen Auswahl-Drahtgitter und Linien genau in der eingestellten Farbe. Bei kräftigen Farben sind
-/// einzelne Kanäle negativ (das HDR-Ziel speichert sie).
-fn inverse_aces(y: Vec3) -> Vec3 {
-    use glam::Mat3;
-    // Zeilen wie im Shader
-    let input = Mat3::from_cols_array(&[0.59719, 0.35458, 0.04823, 0.07600, 0.90834, 0.01566, 0.02840, 0.13383, 0.83777]).transpose();
-    let output = Mat3::from_cols_array(&[1.60475, -0.53108, -0.07367, -0.10208, 1.10813, -0.00605, -0.00327, -0.07276, 1.07602]).transpose();
-    let t = output.inverse() * y.clamp(Vec3::ZERO, Vec3::splat(0.95));
-    let curve = |t: f32| {
-        // (1 − t·0,983729)·v² + (0,0245786 − t·0,432951)·v − (0,000090537 + t·0,238081) = 0
-        let (a, b, c) = (1.0 - t * 0.983729, 0.0245786 - t * 0.432951, -(0.000090537 + t * 0.238081));
-        (-b + (b * b - 4.0 * a * c).max(0.0).sqrt()) / (2.0 * a)
-    };
-    input.inverse() * Vec3::new(curve(t.x), curve(t.y), curve(t.z)) / 1.5
-}
-
 /// Blit-Parameter aus den Einstellungen: Debug-Ansicht (ohne Tonemapping) und Pixel-Lupe.
 pub(crate) fn blit_uniform(st: &RenderSettings) -> crate::target::BlitUniform {
     let mut u = crate::target::BlitUniform::default();
@@ -343,7 +326,7 @@ impl SelectionStyle {
     pub fn uniform(self, srgb: Vec3, wire_available: bool) -> [f32; 4] {
         let lin = Vec3::new(srgb_to_linear(srgb.x), srgb_to_linear(srgb.y), srgb_to_linear(srgb.z));
         if self == SelectionStyle::Wireframe && wire_available {
-            inverse_aces(lin).extend(0.0).to_array()
+            crate::film::inverse(lin).extend(0.0).to_array()
         } else {
             lin.extend(1.0).to_array()
         }
@@ -572,6 +555,8 @@ pub struct RenderStats {
     pub water_draws: u32,
     /// Sichtbarer zeitabhängiger Materialshader, etwa Schaum oder Wasserfall.
     pub animated_shader: bool,
+    /// Die Belichtung gleicht sich noch an das Bild an.
+    pub adapting: bool,
     /// Dauer des letzten CPU-Cullings in ms.
     pub cull_ms: f32,
     /// CPU-Zeit des letzten Bildes für Vorbereiten und Aufzeichnen aller Pässe in ms.
@@ -1335,6 +1320,7 @@ pub struct SceneRenderer {
     /// Blit-Parameter (Debug-Ansicht, Pixel-Lupe) aus den RenderSettings; [`Self::render`] kopiert sie in das
     /// Ziel ([`RenderTarget::blit_params`]), damit der Aufrufer des Blitters nichts übergeben muss.
     blit_params: wgpu::Buffer,
+    meter: crate::exposure::Meter,
     /// Höhe des Viewports in Pixeln (Texturbedarf).
     pub viewport_height: u32,
     demand: DemandScan,
@@ -2206,6 +2192,7 @@ impl SceneRenderer {
             last_shadow: None,
             last_settings: None,
             blit_params,
+            meter: crate::exposure::Meter::new(device),
             viewport_height: 1,
             demand: Default::default(),
             demand_wake: None,
@@ -2282,7 +2269,7 @@ impl SceneRenderer {
         }
         let tone = |c: [f32; 4]| {
             let ch = |v: f32| srgb_to_linear(v.clamp(0.0, 1.0));
-            inverse_aces(Vec3::new(ch(c[0]), ch(c[1]), ch(c[2]))).extend(c[3]).to_array()
+            crate::film::inverse(Vec3::new(ch(c[0]), ch(c[1]), ch(c[2]))).extend(c[3]).to_array()
         };
         let data: Vec<LineVertex> = segments
             .iter()
@@ -3035,7 +3022,7 @@ impl SceneRenderer {
         u.set_sky(st.sky_visible(), day.map_or(u.sun_dir[1], |d| d.sun.0.y));
         if st.background == Background::Grey && !st.wireframe {
             // Dunst läuft in die Hintergrundfarbe.
-            let c = inverse_aces(Vec3::splat(srgb_to_linear(st.viewport_grey)));
+            let c = crate::film::inverse(Vec3::splat(srgb_to_linear(st.viewport_grey)));
             u.sky = c.extend(1.0).to_array();
         }
         u.selection = st.selection_style.uniform(st.selection_color, self.wire_ok);
@@ -3057,6 +3044,8 @@ impl SceneRenderer {
             blit.flags[2] = contact;
         }
         queue.write_buffer(&self.blit_params, 0, bytemuck::bytes_of(&blit));
+        let day = st.active_day().filter(|_| !st.wireframe).copied();
+        self.stats.adapting = self.meter.prepare(queue, day.as_ref(), camera.view_proj(), time);
         let local = if st.wireframe { &[][..] } else { self.lights.as_slice() };
         let mut lights = crate::lights::select(local, &Frustum::from_view_proj(camera.view_proj()), camera.position);
         if st.ge_lighting {
@@ -3368,7 +3357,18 @@ impl SceneRenderer {
     }
 
     /// Zeichnet die Szene, bei sichtbarem Wasser mit separatem Pass für die Brechung.
-    pub fn render(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, target: &mut RenderTarget) {
+    pub fn render(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, target: &mut RenderTarget) {
+        self.meter.begin(encoder, &self.camera_buf, (std::mem::offset_of!(CameraUniform, day) + std::mem::offset_of!(crate::day::DayUniform, env)) as u64 + 4);
+        self.draw_scene(device, encoder, target);
+        self.meter.measure(device, encoder, target);
+    }
+
+    /// Nächstes Bild sofort richtig belichten, etwa für eine Aufnahme aus anderer Sicht.
+    pub fn reset_exposure(&mut self) {
+        self.meter.reset();
+    }
+
+    fn draw_scene(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, target: &mut RenderTarget) {
         // Blit-Parameter (in prepare geschrieben) ins Ziel, das der Blitter bindet
         encoder.copy_buffer_to_buffer(&self.blit_params, 0, target.blit_params(), 0, std::mem::size_of::<crate::target::BlitUniform>() as u64);
         let counts = self.settings.debug_view.counts();
@@ -3935,19 +3935,13 @@ mod tests {
         for (a, b) in tint[..3].iter().zip([1.0, 0.45, 0.05]) {
             assert!((a - b).abs() < 0.01, "{tint:?}");
         }
-        // Drahtgitter: vor dem Tonemapping so gewählt, dass nach ACES die lineare Farbe herauskommt
+        // Drahtgitter: vor der Filmkurve so gewählt, dass danach die lineare Farbe herauskommt
         let wire = SelectionStyle::Wireframe.uniform(Vec3::new(0.0, 1.0, 0.5), true);
         assert_eq!(wire[3], 0.0);
-        // `tonemap_aces` aus tonemap.wgsl nachgerechnet
-        let c = Vec3::from_slice(&wire[..3]) * 1.5;
-        let t = [[0.59719, 0.35458, 0.04823], [0.07600, 0.90834, 0.01566], [0.02840, 0.13383, 0.83777]].map(|m| {
-            let v = c.dot(Vec3::from(m)).max(0.0);
-            (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.432951) + 0.238081)
-        });
-        let out = [[1.60475, -0.53108, -0.07367], [-0.10208, 1.10813, -0.00605], [-0.00327, -0.07276, 1.07602]].map(|m| Vec3::from(t).dot(Vec3::from(m)));
-        assert!(out[0].abs() < 1e-3, "{out:?}");
-        assert!((out[1] - 0.95).abs() < 1e-3, "Weiß wird knapp unter 1 begrenzt: {out:?}");
-        assert!((out[2] - srgb_to_linear(0.5)).abs() < 1e-3, "{out:?}");
+        let out = crate::film::film(Vec3::from_slice(&wire[..3]));
+        assert!(out[0] < 0.03, "{out:?}");
+        assert!((out[1] - 0.95).abs() < 0.02, "Weiß wird knapp unter 1 begrenzt: {out:?}");
+        assert!((out[2] - srgb_to_linear(0.5)).abs() < 0.02, "{out:?}");
         // ohne Line-Rasterung: zurück zum Einfärben
         assert_eq!(SelectionStyle::Wireframe.uniform(DEFAULT_SELECTION_COLOR, false), tint);
     }

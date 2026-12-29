@@ -93,6 +93,7 @@ fn apply(st: &mut render::RenderSettings, v: &View, before: Option<Vec3>) {
     let ranges = [range(&g.shadows), range(&g.midtones), range(&g.highlights)];
     st.day = Some(DayPreview {
         exposure: l.exposure,
+        auto_exposure: Some(render::exposure::AutoExposure { key: l.auto_exposure[0], min: l.auto_exposure[1], max: l.auto_exposure[2] }),
         grading: std::array::from_fn(|i| ranges[i / 4][i % 4]),
         shadows_max: g.shadows_max,
         highlights_min: g.highlights_min,

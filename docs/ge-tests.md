@@ -271,7 +271,7 @@ GE-Helligkeit, die fünf Referenzkugeln bei 1,00–1,04.
 | Befund | Lösung | Stand |
 |---|---|---|
 | Umgebung | `render::environment`: `default_env.dds` aus dem Spielordner, letzte Mip-Stufe = Streulicht, Stufen 0–4 = Spiegelung nach `getEnvMapMipFromRoughness`. Faltung der Stufe 2 trifft die kleinen Stufen auf 5–7 % | **verifiziert** |
-| Zitroniges Gelb, 10–17 % zu hell | Nicht nur die Detail-Arrays: Der GE nutzt eine ACES-Kurve mit Farbmatrizen. Anpassung über 20 Kugeln: Variante nach Stephen Hill mit Belichtung 1,5 (`tonemap.wgsl`), mittlere Abweichung 6,7 von 255 statt 7,1 mit der einfachen ACES-Näherung; gesättigtes Orange und Gelb treffen deutlich besser. Andere Kurven (Reinhard, Hable, Exponential) liegen bei 10–17 | **verifiziert** an T14a |
+| Zitroniges Gelb, 10–17 % zu hell | Nicht nur die Detail-Arrays: Der GE nutzt eine ACES-Kurve mit Farbmatrizen. Anpassung über 20 Kugeln: Variante nach Stephen Hill mit Belichtung 1,5 (`tonemap.wgsl`), mittlere Abweichung 6,7 von 255 statt 7,1 mit der einfachen ACES-Näherung; gesättigtes Orange und Gelb treffen deutlich besser. Andere Kurven (Reinhard, Hable, Exponential) liegen bei 10–17 | **verifiziert** an T14a, abgelöst durch die Filmkurve der Engine (unten) |
 | Detail-Arrays | Alle Schichten geladen, jede auf eigenem Platz im Binding-Array | **verifiziert** an T14b |
 | Kugel 21 | Alpha aus der Emissive Map, wenn keine Diffuse Map da ist | **verifiziert** |
 | Kugel 29, schwarze Schattenseite | `specularColor="0 0 0"` nimmt im GE kein Umgebungslicht weg (sonst ist Y die Verdeckung). Danach 115/105/75 gegen 114/104/76 | **verifiziert** |
@@ -287,6 +287,12 @@ vergleichbar. Alle Kugeln außer dem Spiegel liegen bei 0,97–1,11 der GE-Helli
 | Glas spiegelt zu schwach | Alpha ist überall vormultipliziert: Deckkraft schwächt nur das Streulicht. Decals und Placeables blenden die Spiegelung mit aus (`reflectingLightingScale = alpha`) | **verifiziert** an T14c, T14d |
 | Ghost-Shader nur am Rand hell | Rückseiten doppelseitiger Shapes behalten die Normale der Vorderseite, `facing` ist dort 0. Die Gesamthelligkeit pulsiert mit der Zeit | **verifiziert**, Helligkeitsprofil von Kugel 30 |
 | Innenseiten zu hell (Kugeln 10, 11, 19, 25) | Gleiche Ursache: umgedreht wird nur mit `DOUBLE_SIDED_FLIP_NORMALS` | **verifiziert** |
+
+**Filmkurve der Engine (2026-12-30, gleiche GE-Bilder):** Die Rechenvorschrift ist bekannt, ihre fünf Werte sind an T14, T15 und mapUS
+angepasst: Steigung 0,95, Fuß 0,44, Schulter 0,88, Schwarz 0, Weiß 0,24, Belichtung genau 1. Werte nur aus T14 verbessern auch T15 und
+umgekehrt; Steigung und Fuß stimmen dabei überein, Schulter und Weiß nicht (0,15/0,30 aus T15) [H]. Mittlere Abweichung je Szene mit
+Hill-Kurve → jetzt: T14a 29,1 → 28,1, T14b 13,9/14,3 → 12,7/12,9, T14c 9,2/8,2 → 7,5/7,1, T14d 18,1/9,7 → 16,4/8,0, T15 2,0/4,0/3,1 →
+1,5/3,4/1,8, mapUS 16,5 → 16,0 (enthält überall Hintergrund und Fehlstellungen).
 
 Offen: Die Belichtung ist an T14 gemessen, ein Vergleich einer ganzen Map mit Terrain steht aus. Nodes, deren Wetter- oder
 Tagesbedingung nicht erfüllt ist, blendet Better GE nicht aus, sie leuchten nur nicht.

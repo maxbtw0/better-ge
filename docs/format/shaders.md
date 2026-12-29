@@ -274,6 +274,14 @@ Code: `crates/render/src/shadow.rs` (Mathematik, Tests), `shadow_gpu.rs` (Shadow
   Schatten.
 - Menü Ansicht → Schatten: an/aus, Qualität (Auflösung/Distanz), Distanz-Regler, Foliage; gespeichert in der Config.
 
+## Abfragen von Terrain und Szene (Übersetzung)
+- **Terrain** im Pixel-Shader: Normale, Farbe, Rauheit, Porosität und Höhe unter einer Position relativ zur Kamera. `buildingShader`
+  blendet so in `terrainSampleVT` und `customParallax_terrainSampleVT` am Boden über. Ohne Terrain und im Schattenpass liegt der Boden
+  unendlich tief.
+- **Brechung** bei `<Refractionmap>` auf durchsichtigen Materialien: Szene hinter der Fläche, um Normale × `bumpScale` verschoben, mal
+  `coeff` und dem nicht gespiegelten Anteil. Die Kopie der Szene enthält nur Deckendes. Andere durchsichtige Flächen dahinter
+  erscheinen deshalb unverzerrt.
+
 ## Offen
 - Jahreszeiten (Auswahl im Editor), `seasonalTintIntensity` je Baum, Blüten (`SEASONAL_FLOWERS`), Wind.
 - Impostor: Parallaxe/Pixeltiefe aus `billboardDepth`, Dithering-Übergang LOD0↔LOD1.
