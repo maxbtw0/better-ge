@@ -97,3 +97,93 @@ fn textures_stored_as_dds_come_from_fs25() {
     assert_eq!(source.resolve(&dir, "$data/b.png"), dir.join("old/b.png"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Small map with an own crop, rye and a meadow. Types of the density map: 1 triticale, 2 rye, 3 meadow, 4 deco of FS22.
+fn small_map(name: &str) -> (PathBuf, Document, Proposal) {
+    let dir = std::env::temp_dir().join(format!("better_ge_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let plant = r#"<foliageType><foliageLayer numDensityMapChannels="4"><foliageState name="invisible"/><foliageState name="harvestReady"/></foliageLayer></foliageType>"#;
+    for (file, text) in [
+        ("data/foliage/meadow/meadowEU/meadow.xml", plant),
+        ("data/foliage/meadow/meadowUS/meadowUS.xml", plant),
+        ("data/maps/maps_fillTypes.xml", r#"<map><fillTypes><fillType name="STRAW"/><fillType name="CHAFF"/></fillTypes></map>"#),
+        ("mod/triticale.xml", plant),
+        ("mod/rye.xml", plant),
+        ("mod/meadow.xml", plant),
+        ("mod/map.xml", r#"<map><fruitTypes filename="fruits.xml"/><fillTypes filename="fills.xml"/></map>"#),
+        (
+            "mod/fruits.xml",
+            r#"<map><fruitTypes><fruitType name="triticale"><windrow name="TRITICALE_WINDROW"/></fruitType><fruitType name="rye"><windrow name="straw"/></fruitType></fruitTypes>
+<fruitTypeConverters><fruitTypeConverter name="A"><converter from="TRITICALE" to="CHAFF"/><converter from="TRITICALE" to="GPS"/><converter from="RYE" to="GPS"/></fruitTypeConverter></fruitTypeConverters></map>"#,
+        ),
+        (
+            "mod/fills.xml",
+            r#"<map><fillTypeConverters><fillTypeConverter name="TEDDER"><converter from="TRITICALE_WINDROW" to="TRITICALE_HAY"/><converter from="STRAW" to="GPS"/></fillTypeConverter></fillTypeConverters></map>"#,
+        ),
+    ] {
+        let file = dir.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let mut gdm = terrain::Gdm::new(terrain::GdmHeader::new_fs25(64, 10, vec![6], 6).unwrap());
+    for t in 1..=4 {
+        gdm.set(t as usize, 0, t | 2 << 6);
+    }
+    std::fs::write(dir.join("mod/fruits.gdm"), gdm.encode()).unwrap();
+    let doc = Document::parse(
+        r#"<i3D><Files><File fileId="1" filename="fruits.gdm"/><File fileId="2" filename="triticale.xml"/><File fileId="3" filename="rye.xml"/><File fileId="4" filename="meadow.xml"/><File fileId="5" filename="$data/foliage/oldDeco.xml"/></Files>
+<Scene><TerrainTransformGroup><FoliageSystem><FoliageMultiLayer densityMapId="1" numChannels="10" numTypeIndexChannels="6"><FoliageType name="triticale" foliageXmlId="2"/><FoliageType name="rye" foliageXmlId="3"/><FoliageType name="meadow" foliageXmlId="4"/><FoliageType name="oldDeco" foliageXmlId="5"/></FoliageMultiLayer></FoliageSystem></TerrainTransformGroup></Scene></i3D>"#,
+    )
+    .unwrap();
+    let paths = PathConfig::with_data_dir(dir.join("data"));
+    let source = Source { root: dir.join("mod"), scene: "map.i3d".into(), configs: vec!["map.xml".into()], paths, old: dir.join("old") };
+    let terrain = doc.iter_tag("TerrainTransformGroup").next().unwrap();
+    let old_plants = foliage::read(&source, &doc, terrain, &file_names(&doc)).unwrap();
+    let plants = foliage::templates(&source.paths.data_dir);
+    let mut p = Proposal { source, region: Region::Europe, rows: vec![], grounds: vec![], looks: vec![], plants, layers: vec![], old_plants };
+    p.suggest();
+    (dir, doc, p)
+}
+
+#[test]
+fn unwanted_crops_disappear_with_their_goods() {
+    let (dir, mut doc, mut p) = small_map("no_crop");
+    assert_eq!(p.rows.iter().map(|r| r.target).collect::<Vec<_>>()[..2], [Target::Keep; 2]);
+    assert!(p.removed_goods().is_empty());
+    assert_eq!(p.choices(&p.rows[0])[..2], [Target::Remove, Target::Keep]);
+    // Nothing of the old game is left that could stay.
+    assert_eq!(p.rows[3].target, Target::Remove);
+    assert!(!p.choices(&p.rows[3]).contains(&Target::Keep));
+    p.rows[0].target = Target::Remove;
+    // Chaff belongs to the game, rye still yields GPS.
+    let goods = ["TRITICALE", "TRITICALE_HAY", "TRITICALE_WINDROW"].map(str::to_owned);
+    assert_eq!(p.removed_goods(), goods.into());
+    assert_eq!(p.kept_scenes().len(), 0);
+
+    let from = Document::parse(
+        r#"<i3D><Files><File fileId="1" filename="$data/foliage/meadow/meadowEU/meadow.xml"/></Files><Scene><TerrainTransformGroup><FoliageSystem><FoliageMultiLayer numTypeIndexChannels="6"><FoliageType name="meadow" foliageXmlId="1"/></FoliageMultiLayer></FoliageSystem></TerrainTransformGroup></Scene></i3D>"#,
+    )
+    .unwrap();
+    let node = |d: &Document| d.iter_tag("TerrainTransformGroup").next().unwrap();
+    let world = terrain_node::World::nodes(node(&doc), node(&from));
+    let mut out = Output::default();
+    let placed = foliage::convert(&p, &mut Merge::new(&mut doc, &from), &world, &mut out).unwrap();
+    assert_eq!(placed.iter().map(|x| x.new.as_deref()).collect::<Vec<_>>(), [None, Some("rye"), Some("meadow"), None]);
+    let gdm = terrain::Gdm::decode(&out.files[Path::new("fruits.gdm")]).unwrap();
+    assert_eq!((1..=4).map(|x| gdm.get(x, 0)).collect::<Vec<_>>(), [0, 2 | 2 << 6, 1 | 2 << 6, 0]);
+    let types = doc.iter_tag("FoliageType").map(|n| doc.get(n, "name").unwrap().into_owned()).collect::<Vec<_>>();
+    assert_eq!(types, ["meadow", "rye"]);
+    assert!(out.unused.contains(Path::new("triticale.xml")) && !out.files.contains_key(Path::new("triticale.xml")));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn meadow_is_the_american_one_on_every_map() {
+    let (dir, _, mut p) = small_map("meadow");
+    for region in Region::ALL {
+        p.set_region(region);
+        assert_eq!(p.target_name(&p.rows[2], p.rows[2].target), "meadow/meadowUS/meadowUS", "{region:?}");
+    }
+    assert_eq!(foliage::standard("$data/foliage/meadow/meadowEU/meadow.xml".into()), "$data/foliage/meadow/meadowUS/meadowUS.xml");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

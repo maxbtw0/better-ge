@@ -99,9 +99,9 @@ fn layers(p: &Proposal, m: &mut Merge, world: &World, out: &mut Output) -> Resul
             let (template, textures) = match row.target {
                 Target::Template(i) => (&p.grounds[i], true),
                 // Behavior (firmness, porosity) of the texture that would replace it.
-                Target::Keep => match row.suggested {
+                Target::Keep | Target::Remove => match row.suggested {
                     Target::Template(i) => (&p.grounds[i], false),
-                    Target::Keep => continue,
+                    Target::Keep | Target::Remove => continue,
                 },
             };
             // Four FS22 variants share the two of FS25, in turns.

@@ -43,22 +43,36 @@ const SPECIALIZATIONS: &[&str] = &[
     "sellingStation", "silo", "solarPanels", "wardrobe", "windTurbine", "workshop",
 ];
 
-/// A mod type that only combines built-in specializations of a barn or a plain building.
+/// Types of the game that own types of a barn or a plain building can build on.
+const BASES: &[&str] = &[
+    "simplePlaceable", "baseHusbandry", "cowHusbandry", "cowHusbandryPasture", "pigHusbandry", "pigHusbandryPasture",
+    "horseHusbandry", "horseHusbandryPasture", "sheepHusbandry", "chickenHusbandry", "chickenHusbandryPasture",
+];
+
+/// A mod type that only combines built-in specializations of a barn or a plain building, directly or through other
+/// types of the mod.
 fn composed_husbandry(meta: &Document, kind: &str) -> bool {
-    meta.find(meta.root(), "placeableTypes").is_some_and(|types| {
-        meta.children(types).any(|ty| {
-            meta.get_raw(ty, "name") == Some(kind)
-                && meta.get_raw(ty, "className").is_none_or(|c| c == "Placeable")
-                && matches!(
-                    meta.get_raw(ty, "parent"),
-                    Some("simplePlaceable" | "baseHusbandry" | "cowHusbandry" | "pigHusbandry" | "sheepHusbandry")
-                )
-                && meta.children(ty).all(|s| {
-                    meta.tag(s) == "specialization"
-                        && meta.get_raw(s, "name").is_some_and(|n| SPECIALIZATIONS.contains(&n))
-                })
-        })
-    })
+    let Some(types) = meta.find(meta.root(), "placeableTypes") else { return false };
+    let mut seen = Vec::new();
+    let mut current = kind;
+    loop {
+        // The first step has to be a type of the mod.
+        let Some(ty) = meta.children(types).find(|&t| meta.get_raw(t, "name") == Some(current)) else {
+            return !seen.is_empty() && BASES.contains(&current);
+        };
+        let plain = meta.get_raw(ty, "className").is_none_or(|c| c == "Placeable")
+            && meta.children(ty).all(|s| {
+                meta.tag(s) == "specialization" && meta.get_raw(s, "name").is_some_and(|n| SPECIALIZATIONS.contains(&n))
+            });
+        if !plain || seen.contains(&ty) {
+            return false;
+        }
+        seen.push(ty);
+        match meta.get_raw(ty, "parent") {
+            Some(parent) => current = parent,
+            None => return false,
+        }
+    }
 }
 
 /// Adapts the building types of the modDesc to the FS25 type names.
@@ -71,6 +85,13 @@ fn placeable_types(meta: &mut Document, log: &mut Vec<String>) {
         if meta.get_raw(ty, "parent") == Some("cowHusbandry") {
             meta.set(ty, "parent", "cowHusbandryBarnMilk");
             log.push(t!("Building type {name} · cowHusbandry → cowHusbandryBarnMilk"));
+        }
+        let milk = |n| meta.get_raw(n, "name") == Some("husbandryMilk");
+        if meta.get_raw(ty, "parent") == Some("cowHusbandryPasture") && !meta.children(ty).any(milk) {
+            let milk = meta.create_element_with("specialization", &[("name", "husbandryMilk")]);
+            if meta.append_child(ty, milk).is_ok() {
+                log.push(t!("Building type {name} · milk added, pastures of FS25 give none"));
+            }
         }
         if meta.get_raw(ty, "filename") == Some("$dataS/scripts/vehicles/Vehicle.lua") {
             meta.set(ty, "filename", "$dataS/scripts/placeables/Placeable.lua");
@@ -123,7 +144,8 @@ fn validate_building(xml: &Document, meta: &Document) -> Result<()> {
         "productionPoint" if production => true,
         "productionPoint" => xml.iter_tag("woodTrigger").next().is_some(),
         "cowHusbandry" | "pigHusbandry" | "horseHusbandry" | "sheepHusbandry"
-        | "chickenHusbandry" => xml.find(r, "husbandry").is_some(),
+        | "chickenHusbandry" | "cowHusbandryPasture" | "pigHusbandryPasture" | "horseHusbandryPasture"
+        | "chickenHusbandryPasture" => xml.find(r, "husbandry").is_some(),
         // The building came with a DLC of FS22 and is part of FS25.
         _ if kind.starts_with("pdlc_") && xml.find(r, "palletBuyingStation").is_some() => true,
         _ => silo_house || composed || (production && has("productionPoint")) || (has("silo") && has("husbandry")),

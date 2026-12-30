@@ -191,6 +191,13 @@ fn neutral(name: &str) -> &str {
     ["EU", "US", "AS"].iter().find_map(|s| name.strip_suffix(s)).unwrap_or(name)
 }
 
+/// Foliage XML of a type that the base-game map brings along. The meadow is the American one on every map.
+pub(super) fn standard(filename: String) -> String {
+    if filename.starts_with("$data/foliage/meadow/") { MEADOW.to_owned() } else { filename }
+}
+
+const MEADOW: &str = "$data/foliage/meadow/meadowUS/meadowUS.xml";
+
 struct Slot {
     name: String,
     filename: String,
@@ -229,7 +236,7 @@ pub(super) fn convert(p: &Proposal, m: &mut Merge, world: &World, out: &mut Outp
         let mut slots = Vec::new();
         if !std::mem::replace(&mut filled, true) {
             for t in m.from.children(reference).filter(|&t| m.from.tag(t) == "FoliageType") {
-                let filename = number::<u32>(m.from, t, "foliageXmlId").and_then(|id| m.from_names.get(&id)).cloned().unwrap_or_default();
+                let filename = number::<u32>(m.from, t, "foliageXmlId").and_then(|id| m.from_names.get(&id)).cloned().map(standard).unwrap_or_default();
                 let bits = p.plants.iter().find(|x| x.filename == filename).map_or(STATE_BITS, |x| x.state_channels);
                 slots.push(Slot { name: m.from.get(t, "name").unwrap_or_default().into_owned(), filename, taken: false, bits });
             }
@@ -259,12 +266,20 @@ pub(super) fn convert(p: &Proposal, m: &mut Merge, world: &World, out: &mut Outp
                     let taken = p.old_plants.iter().any(|o| o.single && o.name.eq_ignore_ascii_case(name));
                     (if taken { plant.name.clone() } else { name.to_owned() }, t.filename.clone(), t.state_channels, states)
                 }
-                Target::Keep if !plant.local => {
-                    out.log.push(t!("Check – plant {} does not exist in FS25 and was removed", plant.name));
+                Target::Keep | Target::Remove if target == Target::Remove || !plant.local => {
+                    out.log.push(if target == row.map_or(target, |r| r.suggested) {
+                        t!("Check – plant {} does not exist in FS25 and was removed", plant.name)
+                    } else {
+                        t!("Plant {} removed as chosen", plant.name)
+                    });
+                    if plant.local {
+                        out.unused.extend(p.source.relative(&plant.xml));
+                        out.unused.extend(plant.scenes.iter().cloned());
+                    }
                     placed.push(Placed { old: plant.name.clone(), new: None, filename: String::new(), kept: false, states: vec![] });
                     continue;
                 }
-                Target::Keep => (plant.name.clone(), plant.filename.clone(), plant.bits, (0..1 << STATE_BITS).collect()),
+                Target::Keep | Target::Remove => (plant.name.clone(), plant.filename.clone(), plant.bits, (0..1 << STATE_BITS).collect()),
             };
             let free = slots.iter().position(|s| neutral(&s.name).eq_ignore_ascii_case(neutral(&name)) && (!s.taken || s.filename == filename));
             let slot = free.unwrap_or_else(|| {

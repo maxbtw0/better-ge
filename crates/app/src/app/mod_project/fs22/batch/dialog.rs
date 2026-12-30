@@ -4,7 +4,7 @@ use crate::dialog::{bar, dialog, Kind as Window};
 use crate::panels::widgets::{group, section, Thumb, Thumbs, FOOTER_BUTTON};
 use crate::theme::Theme;
 use eframe::egui::{self, vec2, RichText};
-use scene::map_upgrade::{Kind as Layer, Proposal, Region};
+use scene::map_upgrade::{Kind as Layer, Proposal, Region, Target};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 
@@ -165,7 +165,10 @@ fn review_row(ui: &mut egui::Ui, theme: &Theme, thumbs: &mut Thumbs, p: &mut Pro
         let rest = ui.available_width() - if ground { PICTURE + ui.spacing().item_spacing.x } else { 0.0 };
         egui::ComboBox::from_id_salt(("fs22-review", i)).width(rest).truncate().selected_text(p.target_name(row, target)).show_ui(ui, |ui| {
             for t in p.choices(row) {
-                ui.selectable_value(&mut target, t, p.target_name(row, t));
+                let item = ui.selectable_value(&mut target, t, p.target_name(row, t));
+                if t == Target::Remove {
+                    item.on_hover_text(t!("The plant disappears from the map. Crops that only this map has also lose their goods, selling points and productions."));
+                }
             }
         });
         if ground {

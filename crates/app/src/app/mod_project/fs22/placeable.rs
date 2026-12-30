@@ -105,6 +105,9 @@ pub(super) fn markers(xml: &mut Document, paths: &PathConfig) -> Result<()> {
     Ok(())
 }
 
+/// Pastures of FS25 give no milk. This type of the mod does, see `cleanup::milk_pasture`.
+pub(super) const MILK_PASTURE: &str = "cowHusbandryPastureMilk";
+
 /// FS25 barns have one fence type and gates only as part of a section.
 pub(super) fn simplify_fences(xml: &mut Document, log: &mut Vec<String>) -> Result<()> {
     let Some(fences) = xml.find(xml.root(), "husbandry").and_then(|h| xml.find(h, "fences")) else {
@@ -112,6 +115,11 @@ pub(super) fn simplify_fences(xml: &mut Document, log: &mut Vec<String>) -> Resu
     };
     let mut first: Option<String> = None;
     for n in xml.children(fences).collect::<Vec<_>>() {
+        // Builders of maps turn a fence off by removing its posts.
+        if xml.tag(n) == "fence" && xml.children(n).next().is_none() {
+            xml.remove(n)?;
+            continue;
+        }
         if xml.tag(n) == "gate" {
             xml.remove(n)?;
             log.push(t!("Error – single fence gate at the barn is dropped, FS25 needs start and end nodes for it.").into());
@@ -129,6 +137,9 @@ pub(super) fn simplify_fences(xml: &mut Document, log: &mut Vec<String>) -> Resu
             Some(_) => {}
             None => first = Some(name),
         }
+    }
+    if xml.children(fences).next().is_none() {
+        xml.remove(fences)?;
     }
     Ok(())
 }
@@ -567,6 +578,10 @@ fn husbandry(
             xml.set(root, "type", "cowHusbandryBarnMilk");
             buffalo_milk(xml, h)?;
         }
+        Some("cowHusbandryPasture") if xml.find(h, "milk").is_some() => {
+            xml.set(root, "type", MILK_PASTURE);
+            buffalo_milk(xml, h)?;
+        }
         // Mods name their own types freely, the animals tell what the barn is for.
         Some(kind) if kind.starts_with("cowHusbandry") || xml.get_raw(animals, "type").is_some_and(|t| t.eq_ignore_ascii_case("COW")) => buffalo_milk(xml, h)?,
         Some("chickenHusbandry") if xml.find(h, "fences").is_some() => {
@@ -770,11 +785,11 @@ mod tests {
     #[test]
     fn mixed_barn_fences_and_gates_do_not_stop_the_mod() -> Result<()> {
         let mut x = Document::parse(
-            r#"<placeable type="sheepHusbandry"><husbandry><fences><fence filename="a.xml"/><fence filename="b.xml"/><gate node="0" filename="b.xml"/></fences></husbandry></placeable>"#,
+            r#"<placeable type="sheepHusbandry"><husbandry><fences><fence filename="a.xml"><node node="0"/></fence><fence filename="b.xml"><node node="1"/></fence><gate node="0" filename="b.xml"/></fences></husbandry></placeable>"#,
         )?;
         let mut log = vec![];
         simplify_fences(&mut x, &mut log)?;
-        assert_eq!(x.write().matches(r#"<fence filename="a.xml"/>"#).count(), 2);
+        assert_eq!(x.write().matches(r#"<fence filename="a.xml">"#).count(), 2);
         assert!(!x.write().contains("<gate"));
         assert_eq!(log.len(), 2);
         Ok(())
@@ -832,6 +847,37 @@ mod tests {
         assert!(!ok(r#"<placeable type="scripted"><husbandry/></placeable>"#));
         assert!(!ok(r#"<placeable type="unknown"><husbandry/></placeable>"#));
         assert!(!ok(r#"<placeable type="greenhouse"><productionPoint/></placeable>"#));
+        Ok(())
+    }
+
+    /// The modDesc says what a type is made of, however many steps it takes.
+    #[test]
+    fn types_of_the_mod_are_followed_to_the_game() -> Result<()> {
+        let mut meta = Document::parse(
+            r#"<modDesc><placeableTypes>
+            <type name="meadowCows" parent="cowHusbandryPasture"><specialization name="solarPanels"/></type>
+            <type name="bigMeadow" parent="meadowCows"><specialization name="husbandryStraw"/></type>
+            <type name="horses" parent="horseHusbandry"/>
+            <type name="scripted" parent="cowHusbandryPasture"><specialization name="myScript"/></type>
+            <type name="onScripted" parent="scripted"/>
+            <type name="a" parent="b"/><type name="b" parent="a"/>
+            <type name="lost" parent="unknown"/>
+            </placeableTypes></modDesc>"#,
+        )?;
+        for (kind, expected) in [
+            ("meadowCows", true), ("bigMeadow", true), ("horses", true),
+            ("scripted", false), ("onScripted", false), ("a", false), ("lost", false),
+        ] {
+            let xml = Document::parse(&format!(r#"<placeable type="{kind}"><husbandry/></placeable>"#))?;
+            assert_eq!(super::super::validate_building(&xml, &meta).is_ok(), expected, "{kind}");
+        }
+        // Pastures of FS22 gave milk, those of FS25 do not.
+        super::super::placeable_types(&mut meta, &mut vec![]);
+        let milk = |name: &str| {
+            let ty = meta.iter_tag("type").find(|&t| meta.get_raw(t, "name") == Some(name)).unwrap();
+            meta.children(ty).filter(|&s| meta.get_raw(s, "name") == Some("husbandryMilk")).count()
+        };
+        assert_eq!([milk("meadowCows"), milk("bigMeadow"), milk("horses")], [1, 0, 0]);
         Ok(())
     }
 
@@ -967,5 +1013,27 @@ mod tests {
             };
         }
         Ok(())
+    }
+
+    #[test]
+    fn pastures_of_the_base_game_are_supported() {
+        let meta = Document::parse("<modDesc/>").unwrap();
+        for animal in ["cow", "pig", "horse", "chicken"] {
+            let xml = Document::parse(&format!(
+                r#"<placeable type="{animal}HusbandryPasture"><base><filename>a.i3d</filename></base><husbandry/></placeable>"#
+            ))
+            .unwrap();
+            assert!(super::super::validate_building(&xml, &meta).is_ok(), "{animal}");
+        }
+    }
+
+    #[test]
+    fn fences_without_posts_are_dropped() {
+        let mut xml = Document::parse(
+            r#"<placeable><husbandry><fences><fence filename="a/fencesFarmLevel03Singleton.xml"><!-- <node node="1"/> --></fence></fences></husbandry></placeable>"#,
+        )
+        .unwrap();
+        simplify_fences(&mut xml, &mut vec![]).unwrap();
+        assert!(!xml.write().contains("fence"), "{}", xml.write());
     }
 }

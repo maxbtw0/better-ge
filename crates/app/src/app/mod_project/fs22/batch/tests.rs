@@ -2507,6 +2507,7 @@ fn shop_names_from_the_old_game_become_plain_text() -> Result<()> {
 }
 
 /// Converts one unpacked mod: `BETTER_GE_FS22_MAP=folder BETTER_GE_OUT=new folder`.
+/// `BETTER_GE_REMOVE="rye mustard"` chooses "None" for these plants, as the user can in the list.
 #[test]
 #[ignore = "needs an FS22 mod and both games"]
 fn converts_one_mod() -> Result<()> {
@@ -2516,6 +2517,24 @@ fn converts_one_mod() -> Result<()> {
     let paths = PathConfig::default();
     let plan = Plan::scan(&PathBuf::from(src).join("modDesc.xml"))?;
     println!("{:?}", plan.dependencies);
-    plan.convert_to(&PathBuf::from(dest), &paths, &old_data(&paths), true, None, Choice::Substitute, None)?;
+    let remove = std::env::var("BETTER_GE_REMOVE").unwrap_or_default();
+    let (tx, reviews) = std::sync::mpsc::channel::<maps::Review>();
+    let mut asker = Asker::new(std::sync::mpsc::channel().0, true);
+    asker.reviews = Some(tx);
+    let list = remove.clone();
+    let user = std::thread::spawn(move || {
+        for mut review in reviews {
+            for row in &mut review.proposal.rows {
+                if row.kind == scene::map_upgrade::Kind::Plant && list.split(' ').any(|n| n == row.name) {
+                    row.target = scene::map_upgrade::Target::Remove;
+                }
+            }
+            let _ = review.reply.send(review.proposal);
+        }
+    });
+    let ask = (!remove.is_empty()).then_some(&asker);
+    plan.convert_to(&PathBuf::from(dest), &paths, &old_data(&paths), true, ask, Choice::Substitute, None)?;
+    drop(asker);
+    user.join().unwrap();
     Ok(())
 }

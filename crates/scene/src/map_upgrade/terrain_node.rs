@@ -27,6 +27,12 @@ pub(super) struct World {
 }
 
 impl World {
+    /// Only the nodes, for tests of the parts that need no heights.
+    #[cfg(test)]
+    pub fn nodes(terrain: NodeId, from_terrain: NodeId) -> World {
+        World { terrain, from_terrain, layers: terrain, from_layers: from_terrain, heights: Grid::new(1, 1), height_scale: 1.0, spacing: 1.0 }
+    }
+
     fn size(&self) -> f32 {
         (self.heights.width - 1) as f32 * self.spacing
     }

@@ -258,11 +258,12 @@ impl Config<'_> {
         let data = self.p.source.paths.data_dir.join("maps");
         let old_data = self.p.source.old.join("maps");
         let known = names(&data.join("maps_fillTypes.xml"), "fillType", "name");
+        let gone = self.p.removed_goods();
         let mut own = BTreeSet::new();
         if let Some(file) = self.own_file("fillTypes") {
             let before = names(&old_data.join("maps_fillTypes.xml"), "fillType", "name");
             let mut doc = load(&file)?;
-            own = keep_new(&mut doc, "fillType", "name", &|n| !known.contains(n) && !before.contains(n))?;
+            own = keep_new(&mut doc, "fillType", "name", &|n| !known.contains(n) && !before.contains(n) && !gone.contains(n))?;
             let all = known.union(&own).cloned().collect::<BTreeSet<_>>();
             filter_lists(&mut doc, "fillTypeCategory", None, &own)?;
             filter_lists(&mut doc, "fillTypeSound", Some("fillTypes"), &own)?;
@@ -316,11 +317,10 @@ impl Config<'_> {
         }
         let list = child(&self.doc, "fruitTypes").expect("inserted above");
         // The meadow on the ground decides which file describes it.
-        if let Some(meadow) = self.plants.iter().find(|p| p.new.as_deref() == Some("meadow")) {
-            for n in self.doc.children(list).collect::<Vec<_>>() {
-                if self.doc.get(n, "filename").is_some_and(|f| f.contains("/meadow/")) {
-                    self.doc.set(n, "filename", &meadow.filename);
-                }
+        let meadow = self.plants.iter().find(|p| p.new.as_deref() == Some("meadow")).map(|p| p.filename.clone());
+        for n in self.doc.children(list).collect::<Vec<_>>() {
+            if let Some(old) = self.doc.get(n, "filename").filter(|f| f.contains("/meadow/")).map(|f| f.into_owned()) {
+                self.doc.set(n, "filename", &meadow.clone().unwrap_or_else(|| super::foliage::standard(old)));
             }
         }
         let mut own = BTreeSet::new();
@@ -444,6 +444,12 @@ pub(super) fn systems(p: &Proposal, doc: &mut Document, out: &mut Output) -> Res
             own.remove(old)?;
             let copy = own.copy_subtree(&reference, from)?;
             own.insert_child(own.root(), at, copy)?;
+            let root = own.root();
+            if own.get(root, "licensePlates").is_some_and(|v| !exists(&p.source, &v)) {
+                if let Some(plates) = reference.get(reference.root(), "licensePlates") {
+                    own.set(root, "licensePlates", &plates);
+                }
+            }
             out.put(&p.source, &file, own.to_bytes().map_err(invalid)?)?;
             out.log.push(t!("{system} now uses the entries of {new}"));
         }
@@ -479,6 +485,47 @@ fn keep_new(doc: &mut Document, tag: &str, attr: &str, new: &dyn Fn(&str) -> boo
     }
     doc.remove_elements(&gone)?;
     Ok(kept)
+}
+
+/// Goods that only the crops among `removed` (in capitals) yield: grain, swath and what becomes of it when chopped or dried.
+pub(super) fn goods_of(source: &Source, removed: &BTreeSet<String>) -> BTreeSet<String> {
+    if removed.is_empty() {
+        return BTreeSet::new();
+    }
+    let known = names(&source.paths.data_dir.join("maps/maps_fillTypes.xml"), "fillType", "name");
+    let (mut gone, mut kept) = (BTreeSet::new(), known);
+    let mut dried = Vec::new();
+    let pairs = |doc: &Document, tag: &str| {
+        let value = |n, a: &str| doc.get(n, a).unwrap_or_default().trim().to_ascii_uppercase();
+        doc.iter_tag(tag).flat_map(|l| doc.children(l)).map(|n| (value(n, "from"), value(n, "to"))).collect::<Vec<_>>()
+    };
+    let read = |config: &PathBuf, element: &str| load(&referenced(source, config, element)?).ok();
+    for config in &source.configs {
+        if let Some(doc) = read(config, "fruitTypes") {
+            let mut yields = pairs(&doc, "fruitTypeConverter");
+            for n in doc.iter_tag("fruitType") {
+                let name = doc.get(n, "name").unwrap_or_default().to_ascii_uppercase();
+                let swath = doc.find(n, "windrow").and_then(|w| doc.get(w, "name")).map(|w| w.to_ascii_uppercase());
+                yields.extend(swath.map(|w| (name.clone(), w)));
+                yields.push((name.clone(), name));
+            }
+            for (from, to) in yields {
+                if removed.contains(&from) { gone.insert(to) } else { kept.insert(to) };
+            }
+        }
+        if let Some(doc) = read(config, "fillTypes") {
+            dried.extend(pairs(&doc, "fillTypeConverter"));
+        }
+    }
+    loop {
+        gone.retain(|g| !kept.contains(g));
+        let next = dried.iter().filter(|(from, to)| gone.contains(from) && !gone.contains(to) && !kept.contains(to));
+        let next = next.filter(|(_, to)| dried.iter().all(|(f, t)| t != to || f == to || gone.contains(f))).map(|p| p.1.clone()).collect::<Vec<_>>();
+        if next.is_empty() {
+            return gone;
+        }
+        gone.extend(next);
+    }
 }
 
 /// Lists of names separated by blanks, as text or in an attribute: keeps those in `own`, drops empty lists.

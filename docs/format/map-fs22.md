@@ -128,3 +128,13 @@ Texel, die ein Feld berührt, dem Grundstück unter seiner Mitte, zwischen zwei 
   (`MapManager.lua`). Fehlende Listen für Handwerkzeuge und Gegenstände legt der Konverter leer an.
 
 Prüfung einer konvertierten Map: `python research/check_converted_map.py <Mod-Ordner>`.
+
+## Abgewählte Pflanzen, Wiese und Weidetypen (Hypothese, Spieltest mit Landersum steht aus)
+
+- „Keine“ leert die Texel der Pflanze. Kennt FS25 die Frucht nicht, entfallen auch ihr Erntegut (Korn, Schwad, daraus
+  Gehäckseltes und Getrocknetes, sofern keine andere Frucht es liefert) und alle Nennungen in den XML-Dateien der Mod.
+  Früchte von FS25 bleiben säbar, nur die Karte ist leer.
+- Die Wiese ist auf jeder Map `meadowUS`, unabhängig von der gewählten Region.
+- Eigene Gebäudetypen werden über `parent` in der modDesc bis zu einem Typ des Spiels verfolgt.
+- `cowHusbandryPasture` hat in FS25 kein `husbandryMilk` (`sdk/xmlDoku/placeableTypes.xml`, verifiziert). Weiden mit
+  `<milk>` bekommen deshalb den Mod-Typ `cowHusbandryPastureMilk`.

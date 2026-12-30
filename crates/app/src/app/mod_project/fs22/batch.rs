@@ -440,6 +440,7 @@ impl Plan {
         }
         log.extend(self.dependency_lines());
         let mut pastures = BTreeSet::new();
+        let mut milk_pasture = false;
         if let Some(group) = meta.find(meta.root(), "l10n") {
             let mut keys = BTreeSet::new();
             for n in meta.children(group).collect::<Vec<_>>() {
@@ -1086,6 +1087,7 @@ impl Plan {
                     }
                 }
                 for (entry, config, before) in configs {
+                    milk_pasture |= config.get_raw(config.root(), "type") == Some(placeable::MILK_PASTURE);
                     if config.write() != before {
                         log.push(t!("XML adjusted – {}", entry.path.display()));
                         changes.insert(entry.path.clone(), config.to_bytes()?);
@@ -1138,9 +1140,15 @@ impl Plan {
             log.push(String::new());
             log.extend(decisions);
         }
+        // Goods of the crops the user did not want, unless another map of the mod still has them.
+        let gone = proposals.values().map(|p| p.removed_goods()).reduce(|a, b| &a & &b).unwrap_or_default();
+        cleanup::removed_goods(&gone, root, &self.desc, &skip, &mut changes, &mut log)?;
         map_scene::start_lists(&mut meta, root, &mut changes, &mut log)?;
         map_scene::barn_fences(&meta, root, paths, &mut changes, &mut log)?;
         cleanup::meadow_types(&mut meta, &known, &pastures)?;
+        if milk_pasture {
+            cleanup::milk_pasture(&mut meta)?;
+        }
         l10n.finish(&mut meta, &mut changes, &mut log)?;
         changes.insert(
             self.desc.strip_prefix(root)?.to_owned(),

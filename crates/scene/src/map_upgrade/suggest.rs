@@ -154,7 +154,9 @@ impl Proposal {
     pub(super) fn plant_candidates(&self, name: &str) -> Vec<usize> {
         let name = name.to_ascii_lowercase();
         let wanted = PLANTS.iter().find(|p| p.0 == name).map_or(name.as_str(), |p| p.1);
-        let own = format!("{wanted}{}", self.region.map()[3..].to_ascii_lowercase());
+        // The American meadow looks best on every map.
+        let region = if wanted == "meadow" { Region::America } else { self.region };
+        let own = format!("{wanted}{}", region.map()[3..].to_ascii_lowercase());
         let rank = |i: usize| {
             let path = self.plants[i].filename.trim_start_matches("$data/foliage/").trim_end_matches(".xml").to_ascii_lowercase();
             let parts = path.split('/').collect::<Vec<_>>();
@@ -206,7 +208,8 @@ impl Proposal {
             let complete = list.iter().copied().find(|&t| p.lost(&self.plants[t].states).is_empty());
             let lossless = complete.is_some();
             let found = complete.or(list.first().copied());
-            let target = found.filter(|_| lossless || !p.local).map_or(Target::Keep, Target::Template);
+            let original = if p.local { Target::Keep } else { Target::Remove };
+            let target = found.filter(|_| lossless || !p.local).map_or(original, Target::Template);
             rows.push(Row {
                 kind: Kind::Plant,
                 name: p.name.clone(),
