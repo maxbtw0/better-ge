@@ -38,7 +38,7 @@ impl Config {
         let place = |g: &Group| match g.tag.as_str() {
             "motorConfiguration" => (Section::Drive, 0),
             "wheelConfiguration" => (Section::Drive, 1),
-            t if t.trim_end_matches("Configuration").trim_end_matches(|c: char| c.is_ascii_digit()).ends_with("Color") => (Section::Colors, 0),
+            t if super::colors::is_color(t) => (Section::Colors, 0),
             _ => (Section::Equipment, 0),
         };
         let shown = |g: &Group| g.labels.len() > 1 && !INTERNAL.contains(&g.tag.as_str()) && place(g).0 == section;

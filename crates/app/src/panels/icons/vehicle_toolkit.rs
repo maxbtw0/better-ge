@@ -1,6 +1,7 @@
 //! Fenster „Config-Preview“: Konfigurationen eines Fahrzeugs direkt am offenen Modell zeigen ([`crate::vehicle::live`]).
 //! „Icons“ verwendet dieselbe XML und Auswahl.
 use super::*;
+use crate::presets::Library;
 use crate::vehicle::{menu::Section, Catalog, Config};
 use crate::{panels::PanelRequest, workspace::Tab};
 use std::sync::Arc;
@@ -102,6 +103,15 @@ fn run_request(st: &mut IconsState, o: &OpenMap, entries: &[IconFile]) -> Result
         }
         config.select(i, number - 1);
     }
+    let library = Library::shared(&o.map.path_config().data_dir);
+    for (tag, color) in r.colors {
+        let i = config.groups.iter().position(|g| g.tag == tag && g.is_color()).ok_or_else(|| t!("Color group {tag} is missing in the XML"))?;
+        match color {
+            scripting::PreviewColor::Rgb(rgb) => config.select_color(i, rgb),
+            scripting::PreviewColor::Name(name) if config.select_color_name(i, &name, &library) => {}
+            scripting::PreviewColor::Name(name) => return Err(t!("Color {name} does not exist")),
+        }
+    }
     if r.brand.is_some() || r.tire.is_some() {
         choose_tire(config, &catalog, r.brand, r.tire)?;
     }
@@ -201,8 +211,10 @@ pub fn vehicle_toolkit(ui: &mut egui::Ui, st: &mut IconsState, open: Option<&Ope
             pose_group(ui, st, theme);
             let catalog = catalog(st, o);
             let Some(config) = st.configs.get_mut(&file.xml) else { return };
-            let changed = ui.add_enabled_ui(idle, |ui| configurations(ui, theme, config, &catalog)).inner;
+            let changed = ui.add_enabled_ui(idle, |ui| configurations(ui, theme, config, &catalog, &Library::shared(&o.map.path_config().data_dir))).inner;
             if changed {
+                // Ohne Vorschau bliebe die Auswahl am Modell ohne Wirkung
+                st.live.on = true;
                 st.last = None;
                 st.empty = false;
                 st.confirm = None;
@@ -212,7 +224,7 @@ pub fn vehicle_toolkit(ui: &mut egui::Ui, st: &mut IconsState, open: Option<&Ope
 }
 
 /// Alle Gruppen in der Reihenfolge des Shops. `true` nach einer Änderung.
-fn configurations(ui: &mut egui::Ui, theme: &Theme, config: &mut Arc<Config>, catalog: &Catalog) -> bool {
+fn configurations(ui: &mut egui::Ui, theme: &Theme, config: &mut Arc<Config>, catalog: &Catalog, library: &Library) -> bool {
     let mut changed = false;
     let mut empty = true;
     for section in Section::ALL {
@@ -224,6 +236,10 @@ fn configurations(ui: &mut egui::Ui, theme: &Theme, config: &mut Arc<Config>, ca
         empty = false;
         group(ui, theme, section.title(), |ui| {
             for i in groups {
+                if config.groups[i].is_color() {
+                    changed |= color_row(ui, i, config, library);
+                    continue;
+                }
                 let g = &config.groups[i];
                 // Feste Bereifung: erst der Hersteller, dann nur seine Varianten
                 let brands: Vec<String> = if g.tag == "wheelConfiguration" { config.brands(i).into_iter().map(str::to_owned).collect() } else { Vec::new() };
@@ -249,16 +265,10 @@ fn configurations(ui: &mut egui::Ui, theme: &Theme, config: &mut Arc<Config>, ca
             }
             let current = &tires[config.tire_index(&tires)];
             let brands = distinct(tires.iter().map(|t| t.brand.as_str()));
-            let models: Vec<&str> = tires.iter().filter(|t| t.brand == current.brand).map(|t| t.name.as_str()).collect();
             let place = |list: &[&str], s: &str| list.iter().position(|x| *x == s).unwrap_or(0);
             let brand = stepper(ui, "tire_brand", t!("Tire brand"), t!("Brands with matching tires for this tire setup."), true, place(&brands, &current.brand), &brands);
-            let model = stepper(ui, "tire_model", t!("Tire model"), t!("All models allowed by the XML. The game often offers only the first of them."), true, place(&models, &current.name), &models);
-            let next = match (brand, model) {
-                (Some(b), _) => tires.iter().find(|t| t.brand == brands[b]),
-                (_, Some(m)) => tires.iter().find(|t| t.brand == current.brand && t.name == models[m]),
-                _ => None,
-            };
-            if let Some(t) = next {
+            // Wie im Shop nur der Hersteller, es gilt sein erstes passendes Modell
+            if let Some(t) = brand.and_then(|b| tires.iter().find(|t| t.brand == brands[b])) {
                 Arc::make_mut(config).tire = Some((t.brand.clone(), t.name.clone()));
                 changed = true;
             }
@@ -268,6 +278,65 @@ fn configurations(ui: &mut egui::Ui, theme: &Theme, config: &mut Arc<Config>, ca
         ui.label(t!("This XML has no selectable configurations."));
     }
     changed
+}
+
+/// Name einer Farbvariante mit dem Farbton aus der Vorlage, z. B. `3. FENDT_RED1 · red`.
+fn color_name(label: &str, library: &Library) -> String {
+    let name = label.split_once(". ").map_or(label, |l| l.1);
+    match library.brand(name.split(" · ").next().unwrap_or(name)).map(|b| b.info.split(", ").next().unwrap_or("")) {
+        Some(info) if !info.is_empty() => format!("{label} · {info}"),
+        _ => label.to_owned(),
+    }
+}
+
+fn swatch(ui: &egui::Ui, rect: egui::Rect, color: [f32; 3]) {
+    let square = egui::Rect::from_center_size(egui::pos2(rect.left() + 10.0, rect.center().y), vec2(12.0, 12.0));
+    let fill: egui::Color32 = egui::Rgba::from_rgb(color[0], color[1], color[2]).into();
+    ui.painter().rect(square, 2.0, fill, egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color), egui::StrokeKind::Inside);
+}
+
+/// Farbgruppe: Varianten und Standardfarben als Liste, daneben der Farbwähler. Er stellt auf „Eigene Farbe“ um.
+fn color_row(ui: &mut egui::Ui, g: usize, config: &mut Arc<Config>, library: &Library) -> bool {
+    let group = &config.groups[g];
+    let (current, label, tag) = (group.selected, group.label(), group.tag.clone());
+    let mut selected = current;
+    let mut custom = None;
+    ui.push_id((g, "color"), |ui| {
+        ui.add_enabled_ui(config.enabled(g), |ui| {
+            form_row(ui, LABEL, &label, &tag, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let mut rgb = config.color_of(g, current, library);
+                    // Nur `changed` zählt: Der Farbwähler rechnet über HSV und rundet auch ohne Eingabe.
+                    if egui::color_picker::color_edit_button_rgb(ui, &mut rgb).on_hover_text(t!("Choose own color")).changed() {
+                        custom = Some(rgb);
+                    }
+                    let name = color_name(&group.labels[current], library);
+                    let w = ui.available_width().max(32.0);
+                    let combo = egui::ComboBox::from_id_salt("colors").width(w).truncate().height(360.0).selected_text(&name).show_ui(ui, |ui| {
+                        for (i, label) in group.labels.iter().enumerate() {
+                            let text = format!("      {}", color_name(label, library));
+                            let row = ui.selectable_value(&mut selected, i, text);
+                            swatch(ui, row.rect, config.color_of(g, i, library));
+                        }
+                    });
+                    combo.response.on_hover_text(name);
+                });
+            });
+        });
+    });
+    if let Some(rgb) = custom {
+        Arc::make_mut(config).select_color(g, rgb);
+    } else if selected != current {
+        let c = Arc::make_mut(config);
+        // „Eigene Farbe“ beginnt mit der bisherigen
+        if selected == c.groups[g].custom_index() {
+            let start = c.color_of(g, current, library);
+            c.select_color(g, start);
+        } else {
+            c.select(g, selected);
+        }
+    }
+    custom.is_some() || selected != current
 }
 
 fn distinct<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {

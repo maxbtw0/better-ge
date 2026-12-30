@@ -411,6 +411,7 @@ pub fn update(st: &mut IconsState, open: Option<&OpenMap>, rs: Option<&egui_wgpu
                     for (g, old) in next.groups.iter_mut().zip(&previous.groups) {
                         if g.tag == old.tag && g.labels == old.labels {
                             g.selected = old.selected;
+                            g.custom = old.custom;
                         }
                     }
                     st.configs.insert(f.xml.clone(), std::sync::Arc::new(next));

@@ -38,14 +38,17 @@ struct Look {
 
 impl Look {
     fn new(map: &MapDocument, refs: &mut RefLibrary, plan: Plan) -> Look {
-        let tints = presets::slots(map)
+        let mut tints: HashMap<u32, presets::Finish> = presets::slots(map)
             .into_iter()
             .filter_map(|(slot, m)| Some((m.material_id, presets::Finish::of_slot(&plan.paints, &slot, presets::has_vehicle_shader(map, &m))?)))
             .collect();
+        for (material, name, value) in &plan.params {
+            tints.entry(*material).or_default().set(name, value);
+        }
         let mut attached: HashMap<NodeId, Vec<Attachment>> = HashMap::new();
         let mut part_paints = HashMap::new();
         for p in plan.parts {
-            let file = refs.request_part(&p.file, Some(RefPart { node: p.node, origin: p.origin }));
+            let file = refs.request_part(&p.file, Some(RefPart { node: p.node, origin: p.origin, look: p.look }));
             attached.entry(p.link).or_default().push((file, p.local));
             part_paints.insert(file, p.paints);
         }

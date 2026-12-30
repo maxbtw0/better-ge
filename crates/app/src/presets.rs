@@ -6,7 +6,7 @@
 //! `FENDT_GREY2` = 0.1 / 0.2 / 0.85); Parameter, die weder Vorlage noch Farbe nennen, fehlen im Material.
 
 mod finish;
-pub use finish::{paint, slots, Finish};
+pub use finish::{paint, slots, Finish, ANY_SLOT};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -146,6 +146,14 @@ pub struct Library {
 }
 
 impl Library {
+    /// Wie [`Self::load`], je Datenordner nur einmal gelesen (die Config-Preview braucht sie bei jeder Änderung).
+    pub fn shared(data_dir: &Path) -> std::sync::Arc<Library> {
+        type Cache = std::sync::Mutex<HashMap<PathBuf, std::sync::Arc<Library>>>;
+        static CACHE: std::sync::LazyLock<Cache> = std::sync::LazyLock::new(Default::default);
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache.entry(data_dir.to_path_buf()).or_insert_with(|| std::sync::Arc::new(Library::load(data_dir))).clone()
+    }
+
     pub fn load(data_dir: &Path) -> Library {
         let mut lib = Library::default();
         let read = |rel: &str| {

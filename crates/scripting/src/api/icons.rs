@@ -9,6 +9,13 @@ use scene::icon::{self, Backdrop, IconJob, IconKind, IconOptions};
 
 use super::*;
 
+/// Farbe einer Farbgruppe: Name aus `brandMaterialTemplates.xml` oder lineares RGB von 0 bis 1.
+#[derive(Clone, Debug, PartialEq, FromPyObject)]
+pub enum PreviewColor {
+    Name(String),
+    Rgb([f32; 3]),
+}
+
 /// Auftrag aus `ge.setConfigPreview` für das Fenster „Config-Preview“.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConfigPreview {
@@ -17,6 +24,8 @@ pub struct ConfigPreview {
     pub xml: Option<PathBuf>,
     /// (Gruppe wie `wheelConfiguration`, Variante ab 1)
     pub configs: Vec<(String, usize)>,
+    /// (Farbgruppe wie `rimColorConfiguration`, Farbe)
+    pub colors: Vec<(String, PreviewColor)>,
     /// Reifenhersteller und -modell, z. B. `TRELLEBORG` und `TM900`.
     pub brand: Option<String>,
     pub tire: Option<String>,
@@ -41,9 +50,9 @@ pub(crate) fn take_preview() -> Option<ConfigPreview> {
 
 /// Fahrzeugkonfiguration am offenen Modell zeigen, die i3d bleibt unverändert.
 #[pyfunction]
-#[pyo3(signature = (enabled=true, xml=None, configs=None, *, brand=None, tire=None, fold=None, pipe=None))]
+#[pyo3(signature = (enabled=true, xml=None, configs=None, *, colors=None, brand=None, tire=None, fold=None, pipe=None))]
 #[allow(clippy::too_many_arguments)]
-fn setConfigPreview(enabled: bool, xml: Option<&str>, configs: Option<std::collections::BTreeMap<String, usize>>, brand: Option<String>, tire: Option<String>, fold: Option<f32>, pipe: Option<f32>) -> PyResult<()> {
+fn setConfigPreview(enabled: bool, xml: Option<&str>, configs: Option<std::collections::BTreeMap<String, usize>>, colors: Option<std::collections::BTreeMap<String, PreviewColor>>, brand: Option<String>, tire: Option<String>, fold: Option<f32>, pipe: Option<f32>) -> PyResult<()> {
     crate::sandbox::desktop_only("Configuration preview")?;
     ctx(|c| {
         let xml = xml.map(|x| c.map.resolve_path(x));
@@ -58,7 +67,11 @@ fn setConfigPreview(enabled: bool, xml: Option<&str>, configs: Option<std::colle
         if configs.iter().any(|c| c.1 == 0) {
             return Err(PyValueError::new_err("Variants count from 1"));
         }
-        PREVIEW.with_borrow_mut(|p| *p = Some(ConfigPreview { enabled, xml, configs, brand, tire, fold, pipe }));
+        let colors: Vec<_> = colors.unwrap_or_default().into_iter().collect();
+        if colors.iter().any(|(_, c)| matches!(c, PreviewColor::Rgb(rgb) if !rgb.iter().all(|v| (0.0..=1.0).contains(v)))) {
+            return Err(PyValueError::new_err("Colors: name of a brand color or (r, g, b) from 0 to 1"));
+        }
+        PREVIEW.with_borrow_mut(|p| *p = Some(ConfigPreview { enabled, xml, configs, colors, brand, tire, fold, pipe }));
         Ok(())
     })
 }

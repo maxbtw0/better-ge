@@ -6,11 +6,12 @@ use i3dxml::Document;
 use scene::math::parse_floats;
 use scene::{NodeId, PathConfig};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub struct Painter<'a> {
     config: &'a Config,
     xml: &'a Document,
-    library: Library,
+    library: Arc<Library>,
     paths: &'a PathConfig,
     /// Mod-Ordner des Fahrzeugs, ohne `modDesc.xml` der Ordner seiner XML.
     root: PathBuf,
@@ -23,7 +24,7 @@ fn flag(xml: &Document, n: NodeId, key: &str) -> bool {
 impl<'a> Painter<'a> {
     pub fn new(config: &'a Config, paths: &'a PathConfig, path: &'a Path) -> Self {
         let root = scene::paths::mod_root(path).or_else(|| path.parent().map(Path::to_path_buf)).unwrap_or_default();
-        Self { config, xml: &config.xml, library: Library::load(&paths.data_dir), paths, root }
+        Self { config, xml: &config.xml, library: Library::shared(&paths.data_dir), paths, root }
     }
 
     pub fn paths(&self) -> &PathConfig {
@@ -43,8 +44,7 @@ impl<'a> Painter<'a> {
 
     /// Farbe aus einem Vorlagennamen oder drei Zahlen.
     fn color(&self, value: &str) -> Option<String> {
-        let named = Finish::new(&self.library, value, true).and_then(|f| f.color().map(str::to_owned));
-        named.or_else(|| (parse_floats(value).len() == 3).then(|| value.trim().to_owned()))
+        super::colors::parse(&self.library, value)
     }
 
     /// `VehicleMaterial` an `n`. `base`: Lack der gewählten Farbe, gilt ohne eigene Vorlage.
@@ -102,18 +102,8 @@ impl<'a> Painter<'a> {
 
     /// Lack der gewählten Variante einer Farbgruppe.
     fn chosen_color(&self, tag: &str) -> Option<Finish> {
-        let n = self.config.selected(tag)?;
-        let group = self.xml.parent(n)?;
-        let template = self.xml.get_raw(n, "materialTemplateName").or_else(|| {
-            flag(self.xml, group, "useDefaultColors").then(|| self.xml.get_raw(group, "defaultColorMaterialTemplateName").unwrap_or("calibratedPaint"))
-        });
-        let mut f = template.and_then(|name| Finish::new(&self.library, name, false)).unwrap_or_default();
-        match self.xml.get_raw(n, "color").and_then(|s| self.color(s)) {
-            Some(color) => f.set("colorScale", &color),
-            None if f.color().is_none() => f.set("colorScale", "1 1 1"),
-            None => {}
-        }
-        Some(f)
+        let g = self.config.group(tag)?;
+        Some(self.config.color_finish(g, self.config.groups[g].selected, &self.library))
     }
 
     /// `<material materialSlotName>` der gewählten Varianten und der Farbgruppen.

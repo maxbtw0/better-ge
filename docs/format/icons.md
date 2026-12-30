@@ -101,7 +101,7 @@ Gemessen mit `ge.renderIcon` an Originalbildern des Basegames, auf den deckenden
 4. „In Icons öffnen“ zeichnet dieselbe Auswahl als Shop-Bild aus den gespeicherten Dateien. Einstellungen gelten pro
    XML bis zum Dokumentwechsel. Bei einem Stapel zählt für jede XML die zuletzt gewählte Variante, sonst die Vorgabe.
 
-Python: `ge.setConfigPreview(enabled=True, xml=None, configs={"wheelConfiguration": 2}, brand="TRELLEBORG", tire="TM900", fold=0.5, pipe=1)`.
+Python: `ge.setConfigPreview(enabled=True, xml=None, configs={"wheelConfiguration": 2}, colors={"rimColorConfiguration": (0.5, 0, 0)}, brand="TRELLEBORG", tire="TM900", fold=0.5, pipe=1)`.
 
 Beide Wege verwenden `vehicle::Config` und denselben `vehicle::Plan`: Der Icon-Export baut ihn mit `vehicle::assemble` in
 eine eigene Szene ein, die Live-Vorschau (`vehicle::live`) legt ihn nur über die Anzeige. **Verifiziert im Renderer** mit

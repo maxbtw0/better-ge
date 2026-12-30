@@ -222,6 +222,109 @@ fn mod_files_are_found_from_the_mod_folder() {
     assert!(map.files().iter().any(|f| Path::new(&f.filename) == root.join("shared/logo.dds")), "{:?}", plan.paints);
 }
 
+/// Vario 700: Rohr und Unterbodenleitungen gibt es erst mit Front- und Heckgerät, und was ein Anbaugerät umschaltet,
+/// gilt am leeren Traktor nicht.
+#[test]
+fn parts_for_attached_tools_stay_hidden() {
+    let dir = data_dir("tool-hose");
+    let scene = r#"<TransformGroup name="pipe" nodeId="1"/><TransformGroup name="lowerLink" nodeId="2"/><TransformGroup name="sign" nodeId="3"/><TransformGroup name="ladder" nodeId="4"/>"#;
+    let source = write_i3d(&dir, "vehicle", "", "", scene, vec![]);
+    let path = dir.join("vehicle.xml");
+    std::fs::write(
+        &path,
+        r#"<vehicle><base><objectChanges><objectChange node="3>" visibilityActive="false"/></objectChanges></base>
+        <attacherJoints><attacherJoint><objectChange node="1>" visibilityActive="false" visibilityInactive="true"/></attacherJoint></attacherJoints>
+        <motorConfigurations><motorConfiguration><objectChange node="2>" visibilityActive="true" visibilityInactive="false"/></motorConfiguration><motorConfiguration/></motorConfigurations>
+        <connectionHoses><toolConnectorHose mountingNode="0>"/></connectionHoses></vehicle>"#,
+    )
+    .unwrap();
+    let map = MapDocument::open_with(&source, scene::OpenOptions { paths: PathConfig::with_data_dir(&dir), load_shapes: true }).unwrap();
+    let mut config = Config::load(&path).unwrap();
+    let visible = |config: &Config| {
+        let plan = Plan::new(&map, &path, config).unwrap();
+        ["pipe", "lowerLink", "sign", "ladder"].map(|n| plan.visibility.get(&map.find_by_name(n).unwrap()).copied())
+    };
+    assert_eq!(visible(&config), [Some(false), Some(true), Some(true), Some(false)]);
+    config.select(0, 1);
+    assert_eq!(visible(&config)[2], Some(false));
+}
+
+/// FS25_Fendt700VarioSeries (Gen6): Das Typenschild wechselt über `offsetUV`, nicht über die Sichtbarkeit.
+#[test]
+fn engine_decal_moves_its_texture() {
+    let xml = r#"<vehicle><motorConfigurations>
+      <motorConfiguration><objectChange node="0>" shaderParameter="offsetUV" shaderParameterActive="0 0.16 0 0"/></motorConfiguration>
+      <motorConfiguration><objectChange node="0>" shaderParameter="offsetUV" shaderParameterActive="0 -0.5 0 0"/></motorConfiguration></motorConfigurations></vehicle>"#;
+    assert_eq!(value(&assembled("decal-0", xml, &[]), "offsetUV").as_deref(), Some("0 0.16 0 0"));
+    assert_eq!(value(&assembled("decal-1", xml, &[(0, 1)]), "offsetUV").as_deref(), Some("0 -0.5 0 0"));
+}
+
+/// Verbindungsstück der Zwillingsräder: am inneren Rad, je Abstand und Breite eigene Shader-Werte.
+#[test]
+fn twin_wheels_are_joined_by_a_connector() {
+    let dir = data_dir("twin-connector");
+    let source = vehicle(&dir, "paint");
+    std::fs::write(
+        dir.join("wheel.xml"),
+        r#"<wheel><default><physics width="0.508"/><tire filename="t.i3d" node="0"/><outerRim filename="r.i3d" node="0" widthAndDiam="20 38"/></default></wheel>"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("dual.xml"), r#"<connector><file name="dual.i3d" leftNode="1|0" rightNode="1|1"/></connector>"#).unwrap();
+    let xml = dir.join("vehicle.xml");
+    let wheel = |left: bool, offset: &str| {
+        format!(r#"<wheel filename="wheel.xml" isLeft="{left}"><physics driveNode="0>"/><additionalWheel offset="{offset}"><connector filename="dual.xml" scale="1 1.03 1.03"/></additionalWheel></wheel>"#)
+    };
+    std::fs::write(&xml, format!("<vehicle><wheels>{}{}</wheels></vehicle>", wheel(true, "0.254"), wheel(false, "0.127"))).unwrap();
+    let map = MapDocument::open_with(&source, scene::OpenOptions { paths: PathConfig::with_data_dir(&dir), load_shapes: true }).unwrap();
+    let plan = Plan::new(&map, &xml, &Config::load(&xml).unwrap()).unwrap();
+    let found: Vec<_> = plan.parts.iter().filter(|p| p.file.ends_with("dual.i3d")).collect();
+    assert_eq!(found.iter().map(|p| p.node.as_deref().unwrap()).collect::<Vec<_>>(), ["1|0", "1|1"]);
+    assert!(found.iter().all(|p| p.local.w_axis.x == 0.0 && (p.local.y_axis.y - 1.03).abs() < 1e-5));
+    assert_ne!(found[0].look, found[1].look, "eigener Eintrag je Abstand");
+    let finish = presets::Finish::of_slot(&found[0].paints, "rim_bolt_mat1", true).unwrap();
+    let mut target = map.materials()[0].clone();
+    target.custom_parameters.clear();
+    let numbers = |name: &str| scene::math::parse_floats(&finish.on(&target).custom_parameters.iter().find(|p| p.0 == name).unwrap().1);
+    let near = |a: Vec<f32>, b: &[f32]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3);
+    assert!(near(numbers("connectorPos"), &[0.0, 20.0, 10.0, 20.0]) && near(numbers("widthAndDiam"), &[40.0, 38.0, 1.0]));
+}
+
+#[test]
+fn every_color_group_offers_default_and_custom_colors() {
+    let xml = r#"<vehicle><baseColorConfigurations><baseColorConfiguration materialTemplateName="GRILL"/><material materialSlotName="mainGrid_mat"/></baseColorConfigurations>
+      <rimColorConfigurations useDefaultColors="true"/></vehicle>"#;
+    let mut c = config(xml);
+    assert_eq!(c.menu(menu::Section::Colors).len(), 2, "auch mit einer oder ganz ohne eigene Variante");
+    assert_eq!(c.groups[0].labels.len(), 1 + colors::DEFAULTS.len() + 1);
+    assert!(c.groups[0].labels[1].contains(colors::DEFAULTS[0]) && c.groups[1].nodes.is_empty());
+    let before = c.clone();
+    c.select_color(0, [0.25, 0.5, 0.0]);
+    assert!(!c.same_choice(&before) && c.groups[0].selected == c.groups[0].custom_index());
+    let library = presets::Library::load(&data_dir("custom-color"));
+    assert_eq!(c.color_of(0, c.groups[0].selected, &library), [0.25, 0.5, 0.0]);
+    assert!(c.select_color_name(0, "GRILL", &library) && c.groups[0].selected == 0);
+    assert!(c.select_color_name(1, "RED", &library) && c.color_of(1, c.groups[1].selected, &library) == [0.6, 0.0, 0.0]);
+    assert!(!c.select_color_name(1, "NOPE", &library));
+    let dir = data_dir("custom-color-map");
+    let source = vehicle(&dir, "mainGrid_mat");
+    let path = dir.join("vehicle.xml");
+    std::fs::write(&path, xml).unwrap();
+    let mut c = Config::load(&path).unwrap();
+    c.select_color(0, [0.25, 0.5, 0.0]);
+    let mut map = MapDocument::open_with(&source, scene::OpenOptions { paths: PathConfig::with_data_dir(&dir), load_shapes: true }).unwrap();
+    assemble(&mut map, &path, &c).unwrap();
+    assert_eq!(value(&map, "colorScale").as_deref(), Some("0.25 0.5 0"));
+    assert_eq!(detail(&map, "detailDiffuse").as_deref(), Some("$data/paint_diffuse.png"), "Lack wie bei den Standardfarben");
+}
+
+#[test]
+#[ignore = "benötigt FS25"]
+fn basegame_has_all_default_colors() {
+    let library = presets::Library::load(&PathConfig::default().data_dir);
+    let missing: Vec<_> = colors::DEFAULTS.iter().filter(|n| library.brand(n).is_none()).collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
 /// Jede Bereifung des Basegames mit Dimensionen muss wählbare Reifen liefern.
 #[test]
 #[ignore = "benötigt FS25"]

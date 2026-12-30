@@ -7,10 +7,14 @@ use std::{collections::HashMap, path::Path, sync::Arc};
 pub struct Group {
     pub tag: String,
     pub(super) title: Option<String>,
+    /// Bei Farbgruppen folgen auf die Varianten der XML die Standardfarben und „Eigene Farbe“.
     pub labels: Vec<String>,
+    pub(super) parent: NodeId,
     pub(super) nodes: Vec<NodeId>,
     pub default: usize,
     pub selected: usize,
+    /// Eigene Farbe einer Farbgruppe, linear.
+    pub custom: [f32; 3],
 }
 #[derive(Clone)]
 pub struct Config {
@@ -20,6 +24,10 @@ pub struct Config {
     /// Gewählter Reifen (Marke, Modell), siehe [`Config::tires`](super::wheels).
     pub tire: Option<(String, String)>,
     membership: HashMap<NodeId, (usize, usize)>,
+}
+
+fn title(doc: &Document, n: NodeId) -> Option<String> {
+    doc.get(n, "title").filter(|s| !s.starts_with("$l10n_")).map(|s| s.into_owned())
 }
 
 impl Config {
@@ -32,6 +40,14 @@ impl Config {
         let mut membership = HashMap::new();
         for n in doc.iter() {
             let tag = doc.tag(n);
+            // Farbgruppe ganz ohne eigene Varianten, nur mit den Standardfarben
+            if let Some(item) = tag.strip_suffix('s').filter(|t| super::colors::is_color(t)) {
+                if !doc.children(n).any(|c| doc.tag(c) == item) {
+                    let title = title(&doc, n);
+                    groups.push(Group { title, tag: item.to_owned(), parent: n, nodes: Vec::new(), labels: Group::default_labels(0), default: 0, selected: 0, custom: [1.0; 3] });
+                }
+                continue;
+            }
             if !tag.ends_with("Configuration") || membership.contains_key(&n) {
                 continue;
             }
@@ -41,7 +57,7 @@ impl Config {
             }
             let nodes: Vec<_> = doc.children(parent).filter(|&x| doc.tag(x) == tag).collect();
             let default = nodes.iter().position(|&x| matches!(doc.get_raw(x, "isDefault"), Some("true" | "1"))).unwrap_or(0);
-            let labels = nodes
+            let mut labels: Vec<String> = nodes
                 .iter()
                 .enumerate()
                 .map(|(i, &x)| {
@@ -49,8 +65,10 @@ impl Config {
                     super::menu::label(&doc, x, i)
                 })
                 .collect();
-            let title = doc.get(parent, "title").filter(|s| !s.starts_with("$l10n_")).map(|s| s.into_owned());
-            groups.push(Group { title, tag: tag.to_owned(), nodes, labels, default, selected: default });
+            if super::colors::is_color(tag) {
+                labels.extend(Group::default_labels(nodes.len()));
+            }
+            groups.push(Group { title: title(&doc, parent), tag: tag.to_owned(), parent, nodes, labels, default, selected: default, custom: [1.0; 3] });
         }
         Self { xml: Arc::new(doc), groups, membership, tire: None, pose: Default::default() }
     }
@@ -67,9 +85,19 @@ impl Config {
         }
     }
 
+    /// Gilt ein `objectChange` am unbenutzten Fahrzeug? Ja direkt an der gewählten Variante und in `objectChanges`.
+    /// Alles andere (Anbaugerät, Schlauch, Ballenart …) schaltet das Spiel erst bei Gebrauch um.
+    pub fn applied(&self, n: NodeId) -> bool {
+        let fixed = self.xml.parent(n).is_some_and(|p| self.membership.contains_key(&p) || self.xml.tag(p) == "objectChanges");
+        fixed && self.active(n)
+    }
+
     pub fn select(&mut self, group: usize, index: usize) {
-        let Some(&node) = self.groups[group].nodes.get(index) else { return };
+        if index >= self.groups[group].labels.len() {
+            return;
+        }
         self.groups[group].selected = index;
+        let Some(&node) = self.groups[group].nodes.get(index) else { return };
         for (attr, value) in self.xml.attrs(node) {
             let Some(tag) = attr.strip_suffix("Index").filter(|t| t.ends_with("Configuration")) else { continue };
             let Some(target) = value.parse::<usize>().ok().and_then(|i| i.checked_sub(1)) else { continue };
@@ -82,17 +110,18 @@ impl Config {
     }
 
     pub fn enabled(&self, g: usize) -> bool {
-        self.xml.parent(self.groups[g].nodes[0]).is_none_or(|n| self.active(n))
+        self.active(self.groups[g].parent)
     }
 
     /// Beide zeigen dasselbe bis auf die Klappstellung.
     pub fn same_choice(&self, other: &Config) -> bool {
-        Arc::ptr_eq(&self.xml, &other.xml) && self.tire == other.tire && self.groups.iter().map(|g| g.selected).eq(other.groups.iter().map(|g| g.selected))
+        let choice = |c: &Config| c.groups.iter().map(|g| (g.selected, g.custom)).collect::<Vec<_>>();
+        Arc::ptr_eq(&self.xml, &other.xml) && self.tire == other.tire && choice(self) == choice(other)
     }
 
-    /// Element der gewählten Variante der Gruppe `tag`.
-    pub fn selected(&self, tag: &str) -> Option<NodeId> {
-        (0..self.groups.len()).find(|&g| self.groups[g].tag == tag && self.enabled(g)).map(|g| self.groups[g].nodes[self.groups[g].selected])
+    /// Gruppe `tag`, wenn sie in der gewählten Zusammenstellung gilt.
+    pub fn group(&self, tag: &str) -> Option<usize> {
+        (0..self.groups.len()).find(|&g| self.groups[g].tag == tag && self.enabled(g))
     }
 
     /// Gewählte Variante der Bereifung und ihre `baseConfig`-Vorgänger.

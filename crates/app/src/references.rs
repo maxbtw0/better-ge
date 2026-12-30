@@ -118,6 +118,8 @@ pub struct RefPart {
     pub node: Option<String>,
     /// Lage in der Datei verwerfen.
     pub origin: bool,
+    /// Unterscheidet Bauteile derselben Datei mit eigenem Lack, sonst leer.
+    pub look: String,
 }
 
 /// Lädt eine Referenzdatei (i3d + shapes) und bereitet sie für den Renderer vor.
@@ -453,7 +455,7 @@ impl RefLibrary {
     pub fn request_part(&mut self, path: &Path, part: Option<RefPart>) -> usize {
         let mut key = ref_key(path);
         if let Some(p) = &part {
-            key.push_str(&format!("?{}?{}", p.node.as_deref().unwrap_or("*"), p.origin));
+            key.push_str(&format!("?{}?{}?{}", p.node.as_deref().unwrap_or("*"), p.origin, p.look));
         }
         if let Some(&i) = self.index.get(&key) {
             return i;

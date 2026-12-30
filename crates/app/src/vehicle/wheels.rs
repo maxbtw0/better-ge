@@ -1,6 +1,7 @@
 //! Bereifung: Auswahl von Hersteller und Modell und die Bauteile der Räder.
 use super::paint::Painter;
 use super::{read, Config, Part};
+use crate::presets::{Finish, ANY_SLOT};
 use i3dxml::Document;
 use render::glam::{Mat4, Vec3};
 use scene::NodeId;
@@ -197,9 +198,61 @@ impl Wheel<'_> {
                         }
                     }
                 }
-                out.push(Part { link, local, file: painter.file(self.path, file), node: node.map(str::to_owned), origin: false, paints });
+                out.push(Part { link, local, file: painter.file(self.path, file), node: node.map(str::to_owned), origin: false, paints, look: String::new() });
             }
         }
+    }
+
+    /// Verbindung zum vorigen Rad, das bei `x` sitzt. Ihr Shader zieht das Mesh auf Breite und Abstand beider Räder.
+    fn connectors(&self, painter: &Painter, link: NodeId, x: f32, gap: f32, last: f32, outward: f32, out: &mut Vec<Part>) -> Result<(), String> {
+        const INCH: f32 = 0.0254;
+        for &(d, n) in &self.sources {
+            for c in d.children(n).filter(|&c| d.tag(c) == "connector") {
+                let Some(name) = d.get_raw(c, "filename").filter(|s| *s != "-") else { continue };
+                let number = |key| d.get_raw(c, key).and_then(|s| s.parse::<f32>().ok());
+                let flag = |key| matches!(d.get_raw(c, key), Some("true" | "1"));
+                let mut file = painter.file(self.path, name);
+                let side_node = if self.left { "nodeLeft" } else { "nodeRight" };
+                let mut node = d.get_raw(c, side_node).or_else(|| d.get_raw(c, "node")).map(str::to_owned);
+                if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")) {
+                    let doc = read(&file)?;
+                    let Some(f) = doc.find(doc.root(), "file") else { continue };
+                    let Some(name) = doc.get_raw(f, "name") else { continue };
+                    node = node.or_else(|| doc.get_raw(f, if self.left { "leftNode" } else { "rightNode" }).map(str::to_owned));
+                    file = painter.file(&file, name);
+                }
+                let rim = self.sources.iter().find_map(|&(d, n)| d.get_raw(d.find(n, "outerRim")?, "widthAndDiam"));
+                let rim = rim.map(scene::math::parse_floats).and_then(|v| v.get(1).copied());
+                let diameter = number("diameter").or(rim).unwrap_or(0.0);
+                let width = self.width() / INCH;
+                let mut shape = Finish::default();
+                let mut position = x;
+                if flag("useWidthAndDiam") {
+                    position += outward * ((last + gap) * 0.5 + number("offset").unwrap_or(0.0));
+                    shape.set("widthAndDiam", &format!("{} {diameter} 1", number("width").unwrap_or(40.0)));
+                } else {
+                    let (start, end) = (number("startPosOffset").unwrap_or(0.0), number("endPosOffset").unwrap_or(0.0));
+                    shape.set("connectorPos", &format!("0 {} {} {}", width + start, gap / INCH + end, number("hookOffset").unwrap_or(width)));
+                    shape.set("widthAndDiam", &format!("40 {diameter} 1"));
+                }
+                if flag("usePosAndScale") {
+                    let value = |key, default| number(key).unwrap_or(default);
+                    shape.set("connectorPosAndScale", &format!("{} {} {}", value("startPos", 0.0), value("endPos", 80.0), value("uniformScale", 1.0)));
+                }
+                let mut local = Mat4::from_translation(Vec3::X * position);
+                if let Some(&[x, y, z]) = d.get_raw(c, "scale").map(scene::math::parse_floats).as_deref() {
+                    local *= Mat4::from_scale(Vec3::new(x, y, z));
+                }
+                let look = format!("{shape:?}");
+                let mut paints = vec![(ANY_SLOT.to_owned(), shape)];
+                let own = painter.material(d, c, None);
+                if !own.is_empty() {
+                    paints.push((d.get_raw(c, "materialSlotName").unwrap_or("rim_bolt_mat").to_owned(), own));
+                }
+                out.push(Part { link, local, file, node, origin: true, paints, look });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -241,11 +294,13 @@ pub(super) fn parts(config: &Config, painter: &Painter, path: &Path, lookup: imp
             let wheel = Wheel { sources, path: &path, left, offset: if k == 0 { rim_offset } else { 0.0 } };
             let width = wheel.width();
             // Das Zwillingsrad sitzt neben dem vorigen, bei negativem Abstand auf der Innenseite.
-            let x = last.map_or(0.0, |(x, w)| {
+            let mut x = 0.0;
+            if let Some((before, w)) = last {
                 let gap = rim_offset + number(&chain, "offset");
                 let shift = gap + (width + w) * 0.5;
-                x + if left == (gap >= 0.0) { shift } else { -shift }
-            });
+                x = before + if left == (gap >= 0.0) { shift } else { -shift };
+                wheel.connectors(painter, link, before, gap, w, (x - before).signum(), &mut out)?;
+            }
             wheel.parts(painter, link, x, &mut out);
             last = Some((x, width));
         }

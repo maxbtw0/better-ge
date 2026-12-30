@@ -6,6 +6,9 @@ use std::collections::BTreeMap;
 /// Datei-Ids der Vorlagentexturen in [`Finish::on`]. Sie gelten nur innerhalb des Materials.
 const FILES: u32 = u32::MAX - 16;
 
+/// Slotname für alle Materialien eines Bauteils.
+pub const ANY_SLOT: &str = "*";
+
 /// Werte und Texturen, die das Material überschreiben. Alles andere behält es.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Finish {
@@ -69,10 +72,10 @@ impl Finish {
         self.maps.extend(other.maps.clone());
     }
 
-    /// Alles, was für einen Slot gilt. Ohne vehicleShader wirken nur die gewöhnlichen Texturen.
+    /// Alles, was für einen Slot gilt. Einträge für [`ANY_SLOT`] gelten für jeden. Ohne vehicleShader wirken nur die gewöhnlichen Texturen.
     pub fn of_slot(paints: &[(String, Finish)], slot: &str, vehicle_shader: bool) -> Option<Finish> {
         let mut all = Finish::default();
-        paints.iter().filter(|p| p.0 == slot).for_each(|p| all.merge(&p.1));
+        paints.iter().filter(|p| p.0 == slot || p.0 == ANY_SLOT).for_each(|p| all.merge(&p.1));
         if !vehicle_shader {
             all.params.clear();
             all.maps.retain(|slot, _| is_texture(slot));

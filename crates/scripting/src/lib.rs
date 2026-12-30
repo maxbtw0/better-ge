@@ -248,7 +248,7 @@ pub fn take_icon_jobs() -> Vec<scene::icon::IconJob> {
     api::icons::take_jobs()
 }
 
-pub use api::icons::ConfigPreview;
+pub use api::icons::{ConfigPreview, PreviewColor};
 
 /// Letzter Aufruf von `ge.setConfigPreview` seit dem vorigen Abholen.
 pub fn take_config_preview() -> Option<ConfigPreview> {
