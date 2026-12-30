@@ -2,13 +2,15 @@
 
 **Der schnelle Ersatz für den GIANTS Editor.** Better GE öffnet, bearbeitet und speichert die I3D-Dateien des Landwirtschafts-Simulators 25: Fahrzeuge, Geräte, Gebäude und ganze Maps. Dazu kommen Werkzeuge, für die du sonst mehrere Programme brauchst.
 
+### Better GE 0.9 Beta für Windows
+
+[Installer herunterladen](https://github.com/maxbtw0/better-ge/releases/download/v0.9.0-beta/betterGE-Setup.exe) · [Release und weitere Downloads](https://github.com/maxbtw0/better-ge/releases/tag/v0.9.0-beta) · [Installationsanleitung](#installation-und-erster-start)
+
+Deutsch und Englisch · kostenlos für nichtkommerzielle Projekte
+
 ![Der Fendt 700 Vario in Better GE. Rechts stellt die Config-Vorschau Motor, Reifen und Ausstattung ein, das Modell zeigt das Ergebnis sofort.](docs/images/vario700.png)
 
-### [⬇ Better GE herunterladen](../../releases)
-
-**Windows** · Deutsch und Englisch · kostenlos für nichtkommerzielle Projekte
-
-[Tempo](#tempo) · [Stärken](#stärken) · [Schwächen](#was-noch-nicht-rund-läuft) · [Loslegen](#loslegen) · [Fehler oder Anregungen?](#fehler-oder-anregungen) · [Für Entwickler](#für-entwickler)
+[Tempo](#tempo) · [Stärken](#stärken) · [Schwächen](#was-noch-nicht-rund-läuft) · [Fehler oder Anregungen?](#fehler-oder-anregungen) · [Für Entwickler](#für-entwickler)
 
 ## Tempo
 
@@ -101,15 +103,15 @@ Better GE ist in Entwicklung. Arbeite mit Kopien deiner Mods und prüfe das Erge
 
 Was als Nächstes kommt, steht in der [Roadmap](ROADMAP.md).
 
-## Loslegen
+## Installation und erster Start
 
-Lade für Windows `betterGE-Setup.exe` herunter. Der Installer bringt die Python-Laufzeit, die DirectX-Compilerdateien und das Blender-Add-on mit. [Better GE 0.9 Beta](../../releases/tag/v0.9.0-beta)
+1. Lade `betterGE-Setup.exe` herunter und öffne die Datei. [Windows-Installer für 0.9 Beta](https://github.com/maxbtw0/better-ge/releases/download/v0.9.0-beta/betterGE-Setup.exe)
+2. Wähle im Setup Sprache, Installationsordner und Verknüpfungen. Falls Blender installiert ist, kannst du das Add-on dort gleich mit einrichten.
+3. Klicke auf **Installieren** und starte Better GE nach dem Setup. Python und die DirectX-Compilerdateien bringt der Installer mit.
+4. Prüfe unter **Bearbeiten → Einstellungen → Pfade**, ob der Installationsordner von Landwirtschafts-Simulator 25 erkannt wurde. Trage ihn bei Bedarf ein.
+5. Öffne deine I3D über **Datei → Öffnen**. Mit **Datei → Neuer Mod aus Spielinhalt** kannst du stattdessen eine Arbeitskopie eines Fahrzeugs oder Gebäudes anlegen und als eigenen Mod bearbeiten.
 
-1. Starte Better GE und prüfe unter **Bearbeiten → Einstellungen → Pfade** deine FS25-Installation.
-2. Öffne eine eigene I3D, oder erstelle mit **Datei → Neuer Mod aus Spielinhalt** eine Arbeitskopie eines Fahrzeugs oder Gebäudes.
-3. Speichere. Die Originaldateien des Spiels sind schreibgeschützt, du kannst sie nicht versehentlich ändern.
-
-Blender brauchst du nur für die Blender-Bridge.
+Weitere Anleitungen findest du in der [Menüübersicht](docs/menue-uebersicht.md), bei der [Config-Vorschau und dem Shop-Bild-Export](docs/format/icons.md#fenster--fahrzeug--config-vorschau) und beim [FS22-Konverter](docs/fs22-konverter.md).
 
 ## Fehler oder Anregungen?
 
