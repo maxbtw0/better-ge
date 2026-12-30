@@ -15,11 +15,17 @@ mod upgrade;
 mod cleanup;
 mod rebuild;
 mod scripts;
+pub(crate) mod unattended;
 use replacements::{Answer, Asker, Choice, Question, Resolver};
 #[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Line of the report about a missing file that already has a replacement.
+fn already_replaced(line: &str) -> bool {
+    line.starts_with(t!("Error – ")) && (line.contains(t!(", used instead: ")) || line.contains(t!("FS22 original copied")))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -1189,6 +1195,11 @@ impl Plan {
             log.push(t!("{} replaced FS22 files left out ({size} MB), nothing uses them anymore", left.len()));
             log.retain(|l| !left.iter().filter_map(|f| f.strip_prefix(root).ok()).any(|f| *l == t!("Additional I3D unchanged – {}", f.display())));
             skip.extend(left);
+        }
+        if let Some(run) = ask.and_then(|a| a.unattended.as_ref()) {
+            if run.finish()? {
+                return Ok(log.join("\n"));
+            }
         }
         // Build the mod beside the target and rename it only once complete,
         // so that a failure never leaves a half-written mod behind.

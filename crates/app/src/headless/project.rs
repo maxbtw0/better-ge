@@ -20,9 +20,9 @@ pub struct Project {
 
 // Keep the lifetime of the directory tied to its document. The inner folder
 // must have the mod's real name for getModData and $moddir$ references.
-struct Extracted {
+pub struct Extracted {
     _dir: tempfile::TempDir,
-    root: PathBuf,
+    pub root: PathBuf,
 }
 
 enum Source {
@@ -105,7 +105,7 @@ fn archive(path: &Path) -> Result<ZipArchive<File>> {
     Ok(zip)
 }
 
-fn unpack(path: &Path) -> Result<Extracted> {
+pub fn unpack(path: &Path) -> Result<Extracted> {
     let mut zip = archive(path)?;
     let dir = tempfile::Builder::new().prefix("betterGE-").tempdir()?;
     let stem = path.file_stem().ok_or("Missing ZIP filename")?;

@@ -22,7 +22,11 @@ pub(super) fn propose(scene: &Path, entries: &[Entry], root: &Path, paths: &Path
         paths: paths.clone(),
         old: old.to_owned(),
     };
-    let Some(proposal) = Proposal::new(source, &doc)? else { return Ok(None) };
+    let Some(mut proposal) = Proposal::new(source, &doc)? else { return Ok(None) };
+    if let Some(run) = ask.and_then(|a| a.unattended.as_ref()) {
+        run.review(scene, &mut proposal)?;
+        return Ok(Some(proposal));
+    }
     let Some(tx) = ask.and_then(|a| a.reviews.as_ref()) else { return Ok(Some(proposal)) };
     let (reply, rx) = std::sync::mpsc::channel();
     tx.send(Review { scene: scene.to_owned(), proposal, reply }).map_err(|_| i18n::tr(replacements::CANCELLED))?;

@@ -75,7 +75,7 @@ pub(super) struct Catalog {
 }
 
 #[derive(Default)]
-struct Progress {
+pub(super) struct Progress {
     cancel: AtomicBool,
     count: AtomicUsize,
 }
@@ -331,6 +331,18 @@ fn load(
     Ok((index, status))
 }
 
+/// Catalog from the user cache with the saved comparison rules. `force` scans anew and drops the rules.
+pub(super) fn open(data: &Path, old: &Path, force: bool, progress: &Progress) -> Result<(Catalog, String)> {
+    let cache = dirs::cache_dir().map(|d| d.join("bettereditor/converter/fs25.json"));
+    let (mut index, status) = load(data, cache.as_deref(), force, progress)?;
+    if !force {
+        index.rules = rules::restore(data, old);
+    } else if let Some(file) = rules::cache_path() {
+        let _ = fs::remove_file(file);
+    }
+    Ok((index, status))
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     index: Option<Arc<Catalog>>,
@@ -362,17 +374,7 @@ impl Panel {
         self.progress = Arc::new(Progress::default());
         let progress = self.progress.clone();
         self.work = Some(std::thread::spawn(move || {
-            let cache = dirs::cache_dir().map(|d| d.join("bettereditor/converter/fs25.json"));
-            load(&data, cache.as_deref(), force, &progress)
-                .map(|(mut i, s)| {
-                    if !force {
-                        i.rules = rules::restore(&data, &old);
-                    } else if let Some(file) = rules::cache_path() {
-                        let _ = fs::remove_file(file);
-                    }
-                    (Arc::new(i), s)
-                })
-                .map_err(|e| e.to_string())
+            open(&data, &old, force, &progress).map(|(i, s)| (Arc::new(i), s)).map_err(|e| e.to_string())
         }));
     }
 

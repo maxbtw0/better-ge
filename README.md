@@ -90,6 +90,10 @@ Die mitgelieferten Werkzeuge nutzen dieselbe API. Schau dir an, wie sie [Objekte
 
 Mit `--render` erhält die KI eine eigene Kamera pro Dokument. Sie kann mit `visible_objects` die sichtbaren Knoten abrufen, mit `screenshot` bis zu sechs Ziele farblich unterscheiden und mit `pick_pixel` Weltposition und Objekt-ID ermitteln. Eine Kartenübersicht erzeugt auch `betterGE.exe --headless render map.i3d --overview --size 2048x2048 --output karte.png`.
 
+Für wiederholte Aufnahmen hält `betterGE.exe --headless start --session hof --root "D:\Mods"` die Szene nach dem Öffnen im Speicher. CLI und MCP teilen sich Kamera, Dokumente und Undo. Die [Anleitung zur Sitzung](docs/headless.md#dauerhafte-sitzung) zeigt auch die Umgebungssuche, automatische Kamerawahl und Vorher-Nachher-Bilder. Eine farbige Objektkarte entsteht mit einem Aufruf von `betterGE.exe --headless render map.i3d --overview --object-map --output objekte.png`.
+
+FS22-Mods konvertiert `betterGE.exe --headless convert FS22_Hof.zip --output FS25_Hof.zip` ohne Editorfenster. Mit `--dry-run` siehst du vorher alle Entscheidungen, bei Maps auch die Zuordnung der Texturen und Pflanzen. [So gibst du eigene Entscheidungen vor](docs/headless.md#fs22-mod-konvertieren).
+
 Mit `--write --python` bietet der Server die Kamerawerkzeuge sowie `api_reference` und `run_python` an. Ein lokales Skript läuft auch direkt mit `betterGE.exe --headless run prüfung.py --input "D:\Mods\FS25_Hof.zip"`. Ohne `--output` werden die Änderungen beim Beenden verworfen. Aktiviere Python nur für vertrauenswürdige Skripte und Clients.
 
 **Mit geöffnetem Editor**

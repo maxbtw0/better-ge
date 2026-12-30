@@ -5,7 +5,7 @@ mod vehicle;
 mod vehicle_xml;
 mod verified;
 use super::{fs, Path, PathBuf, Result};
-pub(crate) use batch::Dialog;
+pub(crate) use batch::{unattended, Dialog};
 use i3dxml::Document;
 use scene::{collision::CollisionFlags, PathConfig};
 use std::io::Write;

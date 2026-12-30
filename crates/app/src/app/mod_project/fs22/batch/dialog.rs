@@ -21,8 +21,7 @@ enum Filter {
 
 impl Filter {
     fn matches(self, line: &str) -> bool {
-        let replaced = line.starts_with(t!("Error – "))
-            && (line.contains(t!(", used instead: ")) || line.contains(t!("FS22 original copied")));
+        let replaced = already_replaced(line);
         match self {
             Self::All => true,
             Self::Errors => line.starts_with(t!("Error")) && !replaced,

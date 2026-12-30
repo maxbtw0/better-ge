@@ -29,6 +29,92 @@ Für die CLI die numerische `nodeId` aus `find` verwenden. Die 42 im Beispiel du
 & $ge --headless edit "D:\Mods\FS25_Hof.zip" --scene "hof.i3d" --patch edits.json --output "D:\Mods\FS25_Hof_neu.zip" | ConvertFrom-Json
 ```
 
+## Dauerhafte Sitzung
+
+Für mehrere Bilder oder Bearbeitungsschritte die Szene einmal öffnen. Der Server bleibt nach dem CLI-Aufruf oder dem Trennen eines MCP-Clients aktiv. Das Beispiel verwendet die Referenzmap im Projektordner im Lesemodus.
+
+```powershell
+$ge = ".\dist\betterGE.exe"
+$s = @("--headless", "--session", "bruecken")
+& $ge @s start --root .
+& $ge @s open mapUS.i3d --region "-250,-150,200"
+& $ge @s nearby --node 185662 --radius 180 --category bridge --ungrouped
+& $ge @s relationships --node 185805 --radius 45
+& $ge @s render --node 185662 --auto-view --output bruecke.png
+& $ge @s render --node 185805 --views 4 --output zweite.png
+& $ge @s render --semantic-map --overview --output umgebung.png
+& $ge @s region --region all
+& $ge @s render --overview --object-map --size 2048x2048 --output objekte.png
+& $ge @s status
+& $ge @s stop
+```
+
+Mit `serve` läuft der Server im Vordergrund. Die Verbindung erfolgt lokal über Loopback mit einem Sitzungsschlüssel im Benutzerprofil. Für MCP vor dem Stopp dieselbe EXE mit den Argumenten `["--headless","--session","bruecken","--mcp"]` eintragen. Alle verbundenen Clients teilen die beim Start gesetzten Zugriffsrechte, Dokumente, Kamera und Änderungshistorie. Bei mehreren Dokumenten die Nummer aus `status` mit `--document 1` angeben. `close` schließt ein Dokument. `stop` beendet die Sitzung. Bei nicht exportierten Änderungen erfordern beide Befehle einen vorherigen Export oder ausdrücklich `--discard`.
+
+Die GPU hält die zuletzt verwendete Szene und die letzte Ansicht im Speicher. Die erste Aufnahme lädt u. a. Texturen und Referenzen. `assetsReused` zeigt die Wiederverwendung der Szenendaten an, `cached` beim Farbbild die Wiederverwendung desselben Bildes. Kameraänderungen, Bearbeitungen und Undo werden beim nächsten Bild berücksichtigt.
+
+Mit `--region X,Z,Radius` beim Öffnen oder Rendern lässt sich der GPU-Aufbau begrenzen. MCP verwendet `open_document` oder `set_region` mit `"region":[-250,-150,200]`, zum Zurücksetzen `"region":null`. Ein Wechsel setzt Kamera und Vergleichsbild zurück. Die Auswahl prüft die Hüllkugeln der Meshes und die Ursprünge der externen Referenzen. Referenzen am Weltursprung bleiben für großflächige Inhalte wie Wasser erhalten. Ausgedehnte Referenzen mit anderem Ursprung außerhalb des Radius können fehlen. Bei Bedarf den Radius vergrößern. Dokument, Shapes-Quelldaten, Gelände und Bewuchs bleiben global verfügbar.
+
+### Objekte in der Umgebung
+
+`nearby` durchsucht das gesamte Dokument, auch hinter der Kamera und außerhalb der Renderregion. Ausgangspunkt ist ein Knoten oder eine Weltposition wie `--center "10,0,-15"`. Die Ergebnisse sind nach horizontalem Abstand der Ursprünge in Metern sortiert. `offsetXYZ` enthält auch den Höhenunterschied. Standardradius sind 100 m. Filter sind `--name` und `--category`. Mit `--ungrouped` erscheinen einzelne Bauteile. `relationships` ergänzt die übergeordneten Knoten, die gesperrte Gruppe, Felder am Ausgangspunkt und die Beziehung zu jedem Treffer. Die Abfragen beschreiben Hierarchie und Nähe. Sie prüfen keine Kollisionen.
+
+### Vorher und nachher
+
+```powershell
+$s = @("--headless", "--session", "hof")
+& $ge @s start --root "D:\Mods" --write
+& $ge @s open FS25_Hof.zip --scene hof.i3d
+& $ge @s render --node 42 --baseline --output vorher.png
+& $ge @s edit --patch edits.json
+& $ge @s render --compare --output unterschied.png
+& $ge @s save --output FS25_Hof_neu.zip
+& $ge @s stop
+```
+
+Pro Dokument speichert `--baseline` ein unmarkiertes Farbbild. `--compare` übernimmt dessen Kamera, Auflösung und Renderzeit. Pixel mit mehr als acht Stufen Unterschied in mindestens einem RGB-Kanal erscheinen rot und zählen zu `changedPixels`. Das schließt Schatten ein. Mit `undo` und `redo` lassen sich Bearbeitungsschritte vor dem Export prüfen.
+
+## FS22-Mod konvertieren
+
+Der Konverter des Editors läuft auch ohne Fenster, für Fahrzeuge, Gebäude und Maps. Eingabe ist ein FS22-Mod als Ordner, `modDesc.xml` oder ZIP. FS25 und FS22 müssen installiert sein. Die Pfade kommen aus den Einstellungen des Editors, sonst sucht Better GE die Steam-Installationen.
+
+```powershell
+& $ge --headless convert "D:\Mods\FS22_Hof.zip" --dry-run | Out-File plan.json -Encoding utf8
+& $ge --headless convert "D:\Mods\FS22_Hof.zip" --output "D:\Mods\FS25_Hof.zip" | ConvertFrom-Json
+& $ge --headless convert "D:\Mods\FS22_Hof.zip" --output "D:\Mods\FS25_Hof" --choices choices.json | ConvertFrom-Json
+```
+
+`--dry-run` rechnet die Konvertierung durch und schreibt keinen Mod. `--output` legt einen neuen Ordner oder, mit der Endung `.zip`, ein fertiges ZIP an. Der Name beginnt mit einem Buchstaben und enthält nur A–Z, a–z, Ziffern und `_`. Daneben entsteht der Bericht `FS25_Hof.conversion.log`. Bestehende Dateien und das Original bleiben unverändert.
+
+| Feld der Antwort | Inhalt |
+|---|---|
+| `decisions` | Jede Rückfrage mit `id`, Antworten, Empfehlung (`recommended`) und gewählter Antwort (`answer`) |
+| `terrain` | Je Map die Zuordnung der Bodentexturen und Pflanzen. `sure: false` hat kein eindeutiges Gegenstück. Die Vorschau nennt unter `textureTargets` und `plantTargets` alle Ziele. |
+| `errors`, `checks` | Offene Fehler und Prüfhinweise. `total` ist die Anzahl, `items` enthält höchstens 100 Zeilen, der Bericht alle. |
+| `replaced` | Fehlende Dateien, für die bereits das FS22-Original oder ein Ersatz im Mod liegt |
+| `scripts`, `dependencies` | Eigene Lua-Dateien und benötigte andere Mods |
+
+Ohne Vorgaben gilt überall die Empfehlung oder eine im Editor gemerkte Antwort. **Im Editor musst du die Zuordnung einer Map absegnen, hier nicht.** Bei Maps deshalb zuerst die Vorschau ansehen und Abweichungen in `choices.json` eintragen:
+
+```json
+{
+  "answers": { "c8ca642cbf33d929": 1 },
+  "maps": {
+    "maps/map.i3d": {
+      "region": "mapEU",
+      "textures": { "gravelGrass": "GRAVEL · mapEU", "beachSandWet": "keep" },
+      "plants": { "rye": "none" }
+    }
+  }
+}
+```
+
+Eine Antwort ist die Nummer ab 0 oder ihr `label`. Die `id` bleibt bei unverändertem Mod gleich. `keep` behält das FS22-Original, `none` entfernt eine Pflanze. `region` (`mapEU`, `mapUS`, `mapAS`) erneuert zuerst alle Vorschläge der Map. Unbekannte Angaben brechen ab, bevor etwas geschrieben wird.
+
+`--keep-scripts` lässt FS22-Lua aktiv, `--no-materials` lässt Materialien und Farben unverändert. Beides entspricht den Optionen im Editor. Die abschließende FS25-Prüfung der fertigen Dateien läuft nur bei der echten Konvertierung, ihre Befunde fehlen in der Vorschau. Ein Spieltest bleibt nötig.
+
+In einer Sitzung funktioniert `convert` genauso, mit Pfaden relativ zu `--root`. Über MCP heißen die Werkzeuge `inspect_conversion` (Vorschau) und mit `--write` `convert_mod`. Was der Konverter im Einzelnen macht, steht in [FS22-Mods für FS25 konvertieren](fs22-konverter.md).
+
 ## Python-Skript ausführen
 
 Ein Skript kann über die gemeinsame Python-API des Editors mit der Szene arbeiten. Dieses Beispiel setzt einen vorhandenen Knoten auf eine neue lokale Position und gibt den Namen aus.
@@ -72,6 +158,8 @@ Der MCP-Client startet einen Prozess pro Sitzung und spricht JSON-RPC über stdi
 |---|---|---|
 | `list_projects` | `{}` | Unterordner, Mods, ZIPs und I3Ds finden. Mit `path` in einen Ordner wechseln. |
 | `inspect_project` | `{"path":"FS25_Hof.zip"}` | Szenen und Mod-Metadaten lesen |
+| `inspect_conversion` | `{"path":"FS22_Hof.zip"}` | Konvertierung eines FS22-Mods durchrechnen, ohne zu schreiben |
+| `convert_mod` | `{"path":"FS22_Hof.zip","output":"FS25_Hof.zip","choices":{}}` | FS22-Mod als neuen FS25-Mod schreiben |
 | `open_document` | `{"path":"FS25_Hof.zip","scene":"hof.i3d"}` | Dokument öffnen, zurückgegebene Nummer als `document` verwenden |
 | `list_documents` | `{}` | Arbeitsordner, Schreibmodus und offene Dokumente anzeigen |
 | `get_scene_summary` | `{"document":1}` | Knotentypen, Ressourcenanzahl und Änderungsstand |
@@ -127,7 +215,7 @@ Die GPU erzeugt bei Bedarf einen Objekt-ID-Puffer in der Auflösung der KI-Kamer
 2. `bounds` ist der kleinste Rahmen in Pixeln als `[links,oben,rechts,unten]` einschließlich der Randpixel. Der zurückgegebene `pixel` liegt auf der sichtbaren Fläche. Mit `pick_pixel` dort die Weltposition und das konkrete Bauteil abfragen. `grouped` fasst standardmäßig Bauteile der nächsten gesperrten I3D-Gruppe (`lockedgroup`) zusammen. Mit `false` bleibt jeder Knoten einzeln sichtbar.
 3. Mit `screenshot` und `{"document":1,"category":"bridge"}` nur die sichtbaren Flächen der Brücken türkis markieren. Für ein einzelnes Objekt oder einen Teilbaum `highlight` mit dessen ID verwenden. Bis zu sechs Ziele lassen sich gleichzeitig farblich unterscheiden, etwa mit `{"document":1,"highlight":[42,57]}`. In `highlights` stehen die RGB-Farbe und die sichtbare Pixelanzahl je Ziel in der angegebenen Reihenfolge. Eine Pixelanzahl von null bedeutet, dass in diesem Bild kein Pixel des Ziels markiert wurde. `matchedObjects` zählt die Treffer unabhängig von den Nummern. Für eine automatisch eingerahmte Nahansicht mit Markierung `detail` mit derselben ID angeben. Die Kamera übernimmt diese Perspektive.
 
-Die Kategorien `bridge`, `road`, `building`, `vegetation`, `water`, `rock` und `other` werden aus Namen, Elternknoten und Referenzpfaden geschätzt. Ungewöhnliche Namen können zu Fehlzuordnungen führen. Die ungefilterte Liste benötigt keine Klassifikation.
+Die Kategorien `bridge`, `road`, `building`, `vegetation`, `water`, `rock`, `fence`, `gate` und `other` werden aus Namen, Elternknoten und Referenzpfaden geschätzt. Ungewöhnliche Namen können zu Fehlzuordnungen führen. Die ungefilterte Liste benötigt keine Klassifikation.
 
 Pro Pixel gibt es einen Treffer. Bei Kantenglättung entscheidet die größte Abdeckung der Objekte, bei Gleichstand die vordere Fläche. Vollständig verdeckte Knoten fehlen. Alpha-Tests wie bei Blättern gelten auch für die Auswahl. Bei überblendeten Materialien zählen Fragmente ab 10 % Deckkraft. Die Tiefenangabe für durchsichtige Flächen ist angenähert. Gelände und per Dichtekarte erzeugte Pflanzen erkennt `pick_pixel` als `terrain` bzw. `foliage`. Diese Flächen haben keine getrennten Objekt-IDs pro Grashalm. Die Objektliste enthält die sichtbaren Szenenknoten einschließlich der Referenzinstanzen.
 
@@ -144,6 +232,17 @@ Die CLI schreibt jeweils eine neue PNG-Datei. Sie nimmt dieselben Kameraoptionen
 & $ge --headless render "D:\Maps\map.i3d" --highlight "42,57" --output markiert.png | ConvertFrom-Json
 & $ge --headless render "D:\Maps\map.i3d" --detail 42 --output detail.png | ConvertFrom-Json
 ```
+
+### Bildvarianten
+
+| CLI | MCP | Ergebnis |
+|---|---|---|
+| `--object-map` | `screenshot` mit `"mode":"objects"` | Farbflächen für alle im Bild sichtbaren Knoten, ohne Nummernlimit. Zur eindeutigen Identifikation `pick_pixel` verwenden. |
+| `--semantic-map` | `"mode":"semantic"` | Farben nach Kategorie mit RGB-Legende, Feldpolygonen auf dem Gelände und Bewuchs. |
+| `--depth --depth-range 500` | `"mode":"depth","depthRange":500` | Lineare Kameratiefe in Graustufen. Nah ist hell, fern dunkel, der Hintergrund schwarz. Ohne Reichweite gilt die größte sichtbare Tiefe. |
+| `--node 42 --auto-view` | `"node":42,"autoView":true` | Wählt unter acht Probeansichten die mit den meisten sichtbaren Zielpixeln. |
+| `--node 42 --views 4` | `render_views` mit `"node":42,"views":4` | Ein bis acht Ansichten um das Ziel. Bei mehreren Bildern entstehen Dateien wie `zweite-01.png`, `zweite-02.png` usw. |
+| `--baseline` oder `--compare` | `"baseline":true` oder `"compare":true` | Vergleich in einer laufenden Sitzung. |
 
 ## Dateien und Grenzen
 
@@ -162,5 +261,8 @@ cargo build --release -p app
 python scripts/test_headless.py dist/betterGE.exe
 python scripts/test_headless_python.py dist/betterGE.exe
 python scripts/test_headless_render.py dist/betterGE.exe
+python scripts/test_headless_session.py dist/betterGE.exe
+python scripts/test_headless_convert.py dist/betterGE.exe samples/modhub/FS22_limeStation.zip
 cargo test --release -p app mcp
+cargo test --release -p app fs22
 ```

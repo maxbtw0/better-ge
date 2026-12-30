@@ -37,6 +37,7 @@ pub(crate) use mcp_calls::{capture, spatial};
 mod navmesh;
 mod export;
 mod mod_project;
+pub(crate) use mod_project::unattended;
 pub(crate) mod window_drag;
 
 /// Aktion, die nach der Rückfrage "Ungespeicherte Änderungen" ausgeführt wird.

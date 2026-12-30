@@ -1,5 +1,6 @@
 //! Windowless CLI and stateful stdio server. Rendering and Python are opt-in.
 mod client;
+mod convert;
 mod daemon;
 mod gpu;
 mod maps;
@@ -24,10 +25,12 @@ const HELP: &str =
     "betterGE --headless info|check|find PATH [--scene RELATIVE.i3d] [--name NAME] [--tag TAG] [--limit N] [--offset N]
 betterGE --headless edit PATH --patch edits.json [--scene RELATIVE.i3d] (--dry-run | --output NEW.i3d|NEW.zip)
 betterGE --headless run SCRIPT.py --input PATH [--scene RELATIVE.i3d] [--output NEW.i3d|NEW.zip] [--timeout SECONDS]
+betterGE --headless convert FS22_MOD (--dry-run | --output FS25_NEW|FS25_NEW.zip) [--choices choices.json] [--keep-scripts] [--no-materials]
 betterGE --headless render PATH --output NEW.png [--scene RELATIVE.i3d] [--size 1280x720] [--camera X,Y,Z,YAW,PITCH] [--look-at X,Y,Z] [--node ID] [--overview] [--ids] [--label-limit N] [--ungrouped] [--category bridge] [--highlight ID,ID | --detail ID]
 betterGE --headless --mcp --root DIRECTORY [--render] [--write [--python]]
 betterGE --headless start|serve --session NAME --root DIRECTORY [--write [--python]]
 betterGE --headless --session NAME open PATH [--region X,Z,R] | status | render --output NEW.png | stop
+betterGE --headless --session NAME convert FS22_MOD (--dry-run | --output FS25_NEW|FS25_NEW.zip) [--choices choices.json]
 betterGE --headless --session NAME --mcp
 Render options: --object-map | --semantic-map | --depth [--depth-range M], --views N --node ID, --auto-view, --baseline, --compare
 PATH: .i3d, mod folder, modDesc.xml or mod ZIP. Output is always JSON. See docs/headless.md.";
@@ -107,9 +110,23 @@ fn string<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(|| format!("Expected non-empty {key}").into())
 }
 
+fn saved_config() -> Option<crate::config::AppConfig> {
+    crate::config::config_path().and_then(|p| crate::config::AppConfig::load_from(&p).ok().flatten())
+}
+
+/// Paths of FS25 and the `data` folder of FS22, from the settings of the editor or detected.
+fn game_folders() -> (PathConfig, PathBuf) {
+    let paths = path_config();
+    let old = saved_config()
+        .map(|c| c.fs22_dir)
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or_else(|| crate::config::detect_fs22(paths.data_dir.parent().unwrap_or(&paths.data_dir)));
+    (paths, old.join("data"))
+}
+
 fn path_config() -> PathConfig {
     let mut paths = PathConfig::default();
-    if let Some(config) = crate::config::config_path().and_then(|p| crate::config::AppConfig::load_from(&p).ok().flatten()) {
+    if let Some(config) = saved_config() {
         let configured = config.paths();
         paths.protected_dirs.extend(configured.protected_dirs);
         paths.data_dir = configured.data_dir;
@@ -284,6 +301,18 @@ impl Session {
                 return Ok(json!({"reference":result}));
             }
             "list_projects" => return project::list(&self.root, args),
+            "inspect_conversion" => {
+                let input = project::within(&self.root, Path::new(string(args, "path")?))?;
+                return convert::run(&input, None, args);
+            }
+            "convert_mod" if self.write => {
+                let input = project::within(&self.root, Path::new(string(args, "path")?))?;
+                let output = self.root.join(string(args, "output")?);
+                let parent = project::within(&self.root, output.parent().ok_or("Missing output folder")?)?;
+                let output = parent.join(output.file_name().ok_or("Missing output name")?);
+                return convert::run(&input, Some(&output), args);
+            }
+            "convert_mod" => return Err("Read-only session. Start with --write to convert mods".into()),
             "inspect_project" | "open_document" => {
                 let mut project = Project::inspect(&self.root, string(args, "path")?)?;
                 if name == "inspect_project" {
@@ -407,6 +436,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
     let mut python = false;
     let mut rendering = false;
     let mut camera = json!({});
+    let mut conversion = json!({});
     let mut input_path = None;
     let mut timeout = None;
     let mut args = args.into_iter();
@@ -480,6 +510,12 @@ pub fn run(args: Vec<String>) -> Result<()> {
             "--input" => input_path = Some(value()?),
             "--timeout" => timeout = Some(value()?.parse::<u64>()?),
             "--dry-run" => dry = true,
+            "--choices" => {
+                let bytes = std::fs::read(value()?)?;
+                conversion["choices"] = serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))?;
+            }
+            "--keep-scripts" => conversion["keepScripts"] = json!(true),
+            "--no-materials" => conversion["materials"] = json!(false),
             "--root" => root = Some(PathBuf::from(value()?)),
             "--output" => output = Some(value()?),
             "--patch" => patch = Some(value()?),
@@ -488,6 +524,40 @@ pub fn run(args: Vec<String>) -> Result<()> {
             _ if a.starts_with('-') => return Err(format!("Unknown option {a}").into()),
             _ => positional.push(a),
         }
+    }
+    let converting = positional.first().is_some_and(|c| c == "convert");
+    if converting {
+        // Exactly one of preview and output, and none of the options of other commands.
+        if server
+            || positional.len() != 2
+            || dry == output.is_some()
+            || options != json!({})
+            || camera != json!({})
+            || patch.is_some()
+            || root.is_some()
+            || write
+            || python
+            || rendering
+            || input_path.is_some()
+            || timeout.is_some()
+        {
+            return Err(HELP.into());
+        }
+        let result = if let Some(name) = named {
+            conversion["path"] = json!(positional[1]);
+            let method = if dry { "inspect_conversion" } else { "convert_mod" };
+            conversion["output"] = json!(output);
+            daemon::Client::connect(&name)?.call(method, &conversion)?
+        } else {
+            let input = Path::new(&positional[1]).canonicalize()?;
+            let output = output.map(std::path::absolute).transpose()?;
+            convert::run(&input, output.as_deref(), &conversion)?
+        };
+        println!("{result}");
+        return Ok(());
+    }
+    if conversion != json!({}) {
+        return Err(HELP.into());
     }
     if let Some(name) = named {
         if input_path.is_some() || timeout.is_some() || dry || rendering {

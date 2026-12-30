@@ -52,11 +52,13 @@ pub(super) struct Asker {
     decided: std::sync::Mutex<Vec<String>>,
     /// Shows the translation of a map. Without it the suggestion is taken.
     pub reviews: Option<std::sync::mpsc::Sender<maps::Review>>,
+    /// Conversion without a window. Answers everything itself.
+    pub unattended: Option<unattended::Run>,
 }
 
 impl Asker {
     pub fn new(tx: std::sync::mpsc::Sender<Question>, auto: bool) -> Self {
-        Self { tx, auto: std::sync::Arc::new(auto.into()), decided: Default::default(), reviews: None }
+        Self { tx, auto: std::sync::Arc::new(auto.into()), decided: Default::default(), reviews: None, unattended: None }
     }
 
     pub fn ask(
@@ -67,6 +69,13 @@ impl Asker {
         recommended: usize,
         storable: bool,
     ) -> Result<(usize, bool)> {
+        if let Some(run) = &self.unattended {
+            let (i, chosen) = run.answer(&title, &detail, &answers, recommended)?;
+            if chosen {
+                self.decided.lock().unwrap().push(t!("Chosen – {title} → {} · {}", answers[i].label, detail.replace('\n', " · ")));
+                return Ok((i, false));
+            }
+        }
         if self.auto.load(std::sync::atomic::Ordering::Relaxed) {
             // Replaced files have their own lines in the log.
             if !storable {

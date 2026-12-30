@@ -3,6 +3,7 @@ use std::fs;
 use std::io::{self, Read};
 mod fs22;
 pub(super) use fs22::Dialog;
+pub(crate) use fs22::unattended;
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 

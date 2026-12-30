@@ -17,6 +17,8 @@ Entscheidung. Katalog, Vergleich und Materialoption stehen unter **Erweitert**.
   Enter übernimmt sie. **Rest automatisch** beendet die Fragen.
 - **Abbrechen** schreibt keinen Mod.
 
+Ohne Fenster, auch für KI-Programme: siehe [Headless-Modus](headless.md#fs22-mod-konvertieren).
+
 ### Abhängigkeiten
 
 Braucht ein Mod andere Mods (`<dependencies>` in der modDesc oder Pfade mit `$moddir$`), nennt die Startseite sie als
