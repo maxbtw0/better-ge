@@ -1,4 +1,5 @@
 //! Konfigurationsgruppen in Dokumentreihenfolge, im Fenster geordnet über [`Config::menu`](super::menu). UI und Szenenaufbau arbeiten auf demselben XML-Snapshot.
+use super::texts::Texts;
 use i3dxml::Document;
 use scene::NodeId;
 use std::{collections::HashMap, path::Path, sync::Arc};
@@ -26,16 +27,21 @@ pub struct Config {
     membership: HashMap<NodeId, (usize, usize)>,
 }
 
-fn title(doc: &Document, n: NodeId) -> Option<String> {
-    doc.get(n, "title").filter(|s| !s.starts_with("$l10n_")).map(|s| s.into_owned())
+fn title(doc: &Document, n: NodeId, texts: &Texts) -> Option<String> {
+    doc.get(n, "title").map(|s| texts.resolve(&s, None)).filter(|s| !s.is_empty())
 }
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self, String> {
-        Ok(Self::parse(super::read(path)?))
+        Ok(Self::with_texts(super::read(path)?, &Texts::load(path)))
     }
 
+    #[cfg(test)]
     pub(super) fn parse(doc: Document) -> Self {
+        Self::with_texts(doc, &Texts::default())
+    }
+
+    fn with_texts(doc: Document, texts: &Texts) -> Self {
         let mut groups = Vec::new();
         let mut membership = HashMap::new();
         for n in doc.iter() {
@@ -43,7 +49,7 @@ impl Config {
             // Farbgruppe ganz ohne eigene Varianten, nur mit den Standardfarben
             if let Some(item) = tag.strip_suffix('s').filter(|t| super::colors::is_color(t)) {
                 if !doc.children(n).any(|c| doc.tag(c) == item) {
-                    let title = title(&doc, n);
+                    let title = title(&doc, n, texts);
                     groups.push(Group { title, tag: item.to_owned(), parent: n, nodes: Vec::new(), labels: Group::default_labels(0), default: 0, selected: 0, custom: [1.0; 3] });
                 }
                 continue;
@@ -62,13 +68,13 @@ impl Config {
                 .enumerate()
                 .map(|(i, &x)| {
                     membership.insert(x, (groups.len(), i));
-                    super::menu::label(&doc, x, i)
+                    super::menu::label(&doc, x, i, texts)
                 })
                 .collect();
             if super::colors::is_color(tag) {
                 labels.extend(Group::default_labels(nodes.len()));
             }
-            groups.push(Group { title: title(&doc, parent), tag: tag.to_owned(), parent, nodes, labels, default, selected: default, custom: [1.0; 3] });
+            groups.push(Group { title: title(&doc, parent, texts), tag: tag.to_owned(), parent, nodes, labels, default, selected: default, custom: [1.0; 3] });
         }
         Self { xml: Arc::new(doc), groups, membership, tire: None, pose: Default::default() }
     }

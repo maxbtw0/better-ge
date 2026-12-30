@@ -363,3 +363,67 @@ fn basegame_wheel_configurations_have_tires() {
     println!("{checked} Bereifungen geprüft");
     assert!(checked > 100 && missing.is_empty(), "{checked} geprüft, ohne Reifen: {missing:#?}");
 }
+
+/// Titel und Varianten heißen wie im Shop: Texte des Mods zuerst, dann die des Spiels, `params` eingesetzt.
+#[test]
+fn configurations_show_shop_names() {
+    let dir = std::env::temp_dir().join(format!("betterge_config_names_{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("i3d")).unwrap();
+    let xml = dir.join("i3d/tractor.xml");
+    let vehicle = r#"<vehicle>
+        <design3Configurations title="$l10n_configuration_beaconLights">
+            <design3Configuration name="$l10n_configuration_valueNo"/>
+            <design3Configuration name="$l10n_info_tipSideLeft" price="180"/>
+            <design3Configuration name="%s + %s" params="$l10n_info_tipSideLeft|LED" price="360"/>
+            <design3Configuration name="$l10n_configuration_frontWeightX" params="800"/>
+        </design3Configurations>
+        <design4Configurations title="$l10n_configuration_spareWheel">
+            <design4Configuration name="$l10n_configuration_valueLightBar"/>
+            <design4Configuration/>
+        </design4Configurations>
+        <cropSensor><cropSensorConfigurations><cropSensorConfiguration/><cropSensorConfiguration/></cropSensorConfigurations></cropSensor>
+        <interactiveControl><interactiveControlConfigurations><interactiveControlConfiguration/></interactiveControlConfigurations></interactiveControl>
+        </vehicle>"#;
+    std::fs::write(&xml, vehicle).unwrap();
+    let inline = r#"<modDesc><l10n><text name="configuration_beaconLights"><de>Rundumleuchten</de><en> Beacon lights (mod) </en></text></l10n></modDesc>"#;
+    let files = r#"<modDesc><l10n filenamePrefix="lang/l10n"/></modDesc>"#;
+    std::fs::create_dir_all(dir.join("lang")).unwrap();
+    std::fs::write(dir.join("lang/l10n_en.xml"), r#"<l10n><texts><text name="configuration_beaconLights" text="Beacon lights (mod)"/></texts></l10n>"#).unwrap();
+    for desc in [inline, files] {
+        std::fs::write(dir.join("modDesc.xml"), desc).unwrap();
+        let c = Config::load(&xml).unwrap();
+        let titles: Vec<_> = c.groups.iter().map(|g| g.label()).collect();
+        assert_eq!(titles, ["Beacon lights (mod)", "Spare wheel", "Crop sensor", "Interactive control"]);
+        assert_eq!(c.groups[0].labels, ["1. No", "2. Left · 180 €", "3. Left + LED · 360 €", "4. Front weight 800 kg"]);
+        assert_eq!(c.groups[1].labels, ["1. Light bar", "2. Variant 2"]);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Kein Titel und keine Variante im Basegame zeigt einen Schlüssel, Platzhalter oder abgeleiteten Namen.
+#[test]
+#[ignore = "benötigt FS25"]
+fn basegame_configurations_have_names() {
+    let mut dirs = vec![PathConfig::default().data_dir.join("vehicles")];
+    let (mut checked, mut missing) = (0, std::collections::BTreeSet::new());
+    while let Some(dir) = dirs.pop() {
+        for path in std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()) {
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "xml") {
+                let Ok(c) = Config::load(&path) else { continue };
+                for g in &c.groups {
+                    checked += 1;
+                    let bad = |s: &String| s.contains("$l10n") || s.contains("%s");
+                    missing.extend(g.labels.iter().cloned().chain([g.label()]).filter(bad));
+                    let values = g.nodes.iter().flat_map(|&n| [c.xml.get(n, "name"), c.xml.get(n, "params")]).chain([c.xml.get(g.parent, "title")]);
+                    for value in values.flatten() {
+                        let keys = value.split('|').filter_map(|v| v.strip_prefix("$l10n_"));
+                        missing.extend(keys.filter(|k| super::texts::game(k).is_none()).map(str::to_owned));
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 100 && missing.is_empty(), "{checked} geprüft: {missing:#?}");
+}

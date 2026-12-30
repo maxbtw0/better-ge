@@ -1,5 +1,6 @@
 //! Reihenfolge und Beschriftung der Konfigurationen, angelehnt an den Shop im Spiel.
 use super::config::{Config, Group};
+use super::texts::{readable, Texts};
 use i3dxml::Document;
 use scene::NodeId;
 
@@ -102,54 +103,28 @@ impl Group {
             "plow" | "roller" | "ai" => t!("Version"),
             "dischargeable" => t!("Unloading"),
             "winch" => t!("Winch"),
-            _ => base,
+            "cropSensor" => t!("Crop sensor"),
+            "manureSensor" => t!("Manure sensor"),
+            "weedSpotSpray" => t!("Spot spraying"),
+            "pulseWidthModulation" => t!("Pulse width modulation"),
+            "powerConsumer" => t!("Power demand"),
+            "multipleItemPurchaseAmount" => t!("Amount"),
+            "treeSaplingType" => t!("Tree type"),
+            "wrappingAnimation" => t!("Wrapping mechanism"),
+            "consumable" => t!("Consumables"),
+            _ => &readable(base),
         };
-        format!("{label}{}", &name[base.len()..])
+        format!("{label} {}", &name[base.len()..]).trim_end().to_owned()
     }
 }
 
-/// Häufige Shop-Texte. Die Sprachdateien des Spiels liegen nur gepackt vor.
-fn translate(name: &str) -> &str {
-    match name {
-        "Yes" => t!("Yes"),
-        "No" => t!("No"),
-        "Default" | "DEFAULT" => t!("Default"),
-        "WheelBroad" => t!("Wide tires"),
-        "WheelBroadWeights" => t!("Wide tires with wheel weights"),
-        "WheelMedium" => t!("Medium tires"),
-        "WheelMediumWeights" => t!("Medium tires with wheel weights"),
-        "WheelNarrow" => t!("Row crop tires"),
-        "WheelNarrow1500mm" => t!("Row crop tires (1500 mm)"),
-        "WheelWeights" => t!("Wheel weights"),
-        "WheelCommunal" => t!("Municipal tires"),
-        "TwinWheelsAll" => t!("Twin wheels"),
-        "TwinWheelsAllWeights" => t!("Twin wheels with wheel weights"),
-        "TwinWheelsBack" => t!("Twin wheels rear"),
-        "TwinWheelsFront" => t!("Twin wheels front"),
-        "TwinWheelsNarrow" => t!("Narrow twin wheels"),
-        "TwinWheelsBackNarrow" => t!("Narrow twin wheels rear"),
-        "Crawler" => t!("Crawler tracks"),
-        "CrawlerBroad" => t!("Wide crawler tracks"),
-        "TracksWeights" => t!("Tracks with weights"),
-        "None" | "None02" | "Without" | "Empty" => t!("Without"),
-        "Tinted" => t!("Tinted"),
-        "ShortPipe" => t!("Short pipe"),
-        "LongPipe" => t!("Long pipe"),
-        "Extension" => t!("Extension"),
-        "Wide" | "Big" => t!("Large"),
-        "Small" => t!("Small"),
-        _ => name,
-    }
-}
-
-pub(super) fn label(doc: &Document, n: NodeId, i: usize) -> String {
+pub(super) fn label(doc: &Document, n: NodeId, i: usize, texts: &Texts) -> String {
     let get = |key| doc.get(n, key).map(|s| s.into_owned()).filter(|s| !s.trim().is_empty());
-    let name = get("name").map(|s| s.strip_prefix("$l10n_configuration_value").map_or(s.clone(), str::to_owned));
+    let name = get("name").map(|s| texts.resolve(&s, get("params").as_deref())).filter(|s| !s.is_empty());
     let name = name
-        .filter(|s| !s.starts_with("$l10n_"))
         .or_else(|| get("materialTemplateName"))
-        .or_else(|| get("saveId"))
+        .or_else(|| get("saveId").map(|s| if s == "DEFAULT" { t!("Default").to_owned() } else { s }))
         .unwrap_or_else(|| t!("Variant {}", i + 1));
     let price = get("price").filter(|s| s != "0").map(|s| format!(" · {s} €")).unwrap_or_default();
-    format!("{}. {}{price}", i + 1, translate(&name))
+    format!("{}. {name}{price}", i + 1)
 }

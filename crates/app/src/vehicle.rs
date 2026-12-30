@@ -5,6 +5,7 @@ pub mod live;
 pub mod menu;
 mod paint;
 mod pose;
+mod texts;
 mod wheels;
 use crate::presets;
 use crate::references::Paints;
