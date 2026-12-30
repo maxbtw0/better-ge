@@ -4,9 +4,11 @@
 
 ![Der Fendt 700 Vario in Better GE. Rechts stellt die Config-Vorschau Motor, Reifen und Ausstattung ein, das Modell zeigt das Ergebnis sofort.](docs/images/vario700.png)
 
+### [⬇ Better GE herunterladen](../../releases)
+
 **Windows** · Deutsch und Englisch · kostenlos für nichtkommerzielle Projekte
 
-[Tempo](#tempo) · [Stärken](#stärken) · [Schwächen](#was-noch-nicht-rund-läuft) · [Loslegen](#loslegen) · [Für Entwickler](#für-entwickler)
+[Tempo](#tempo) · [Stärken](#stärken) · [Schwächen](#was-noch-nicht-rund-läuft) · [Loslegen](#loslegen) · [Logs und Ordner](#logs-und-eigene-dateien) · [Für Entwickler](#für-entwickler)
 
 ## Tempo
 
@@ -101,13 +103,32 @@ Was als Nächstes kommt, steht in der [Roadmap](ROADMAP.md).
 
 ## Loslegen
 
-Ein fertiges Release gibt es noch nicht. Sobald es so weit ist, findest du unter **Releases** die Datei `betterGE-Setup.exe`, die alles Nötige mitbringt. Bis dahin kannst du Better GE [selbst bauen](#für-entwickler).
+Ein fertiges Release gibt es noch nicht. Sobald es so weit ist, findest du unter [Releases](../../releases) die Datei `betterGE-Setup.exe`, die alles Nötige mitbringt. Bis dahin kannst du Better GE [selbst bauen](#für-entwickler).
 
 1. Starte Better GE und prüfe unter **Bearbeiten → Einstellungen → Pfade** deine FS25-Installation.
 2. Öffne eine eigene I3D, oder erstelle mit **Datei → Neuer Mod aus Spielinhalt** eine Arbeitskopie eines Fahrzeugs oder Gebäudes.
 3. Speichere. Die Originaldateien des Spiels sind schreibgeschützt, du kannst sie nicht versehentlich ändern.
 
 Blender brauchst du nur für die Blender-Bridge.
+
+## Logs und eigene Dateien
+
+**Etwas geht schief?** Öffne **Hilfe → Log-Datei anzeigen**, dann siehst du sie im Explorer. Bei einem Fehlerbericht hilft die Log-Datei sehr, nach einem Absturz auch der Absturzbericht. Schau vor dem Verschicken kurz hinein, denn darin stehen Dateipfade von deinem PC, oft auch mit deinem Windows-Namen.
+
+Die Ordner öffnest du, indem du den Pfad in die Adresszeile des Explorers kopierst:
+
+| Was | Wo |
+|---|---|
+| Logs der letzten 20 Starts | `%LOCALAPPDATA%\betterGE\logs` |
+| Absturzberichte | `%LOCALAPPDATA%\betterGE\crash` |
+| Austausch mit Blender | `%LOCALAPPDATA%\betterGE\blender` |
+| Eigene Modelle für den Asset Browser | `%APPDATA%\Better GE\assets` |
+| Eigene Python-Skripte | `%APPDATA%\Better GE\scripts` |
+| Eigene Symbole für die Werkzeugleiste | `%APPDATA%\Better GE\icons` |
+| Einstellungen | `%APPDATA%\Better GE\config.ron` |
+| Eigene Material-Presets | `%APPDATA%\Better GE\material_presets.ron` |
+
+Den Ordner für eigene Modelle kannst du im Asset Browser unter **Ordner → Ordner wählen…** ändern. Das Protokoll einer Konvertierung liegt neben dem fertigen Mod und endet auf `.conversion.log`.
 
 ## Für Entwickler
 
