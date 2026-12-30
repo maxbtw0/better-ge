@@ -370,6 +370,18 @@ fn resources(
     data: &Path,
     old: &Path,
 ) -> Result<Resources> {
+    resources_with(xml, base, root, data, old, &|_| false)
+}
+
+/// `written` knows the files that only the converted mod has.
+fn resources_with(
+    xml: &mut Document,
+    base: &Path,
+    root: &Path,
+    data: &Path,
+    old: &Path,
+    written: &dyn Fn(&Path) -> bool,
+) -> Result<Resources> {
     let shaders = xml
         .iter_tag("Material")
         .filter_map(|m| xml.get_raw(m, "customShaderId").map(str::to_owned))
@@ -468,6 +480,9 @@ fn resources(
         );
         let Some(rel) = name.strip_prefix("$data/") else {
             let src = base.join(path);
+            if base.strip_prefix(root).is_ok_and(|dir| written(&dir.join(path))) {
+                continue;
+            }
             let found = if is_texture {
                 texture(&src)
             } else if !src.exists()
@@ -553,6 +568,19 @@ fn resources(
             && [data, old].iter().all(|d| texture(&d.join(rel)).is_none())
         {
             plan.notes.push(t!("Error – texture {name} is missing in both games"));
+            continue;
+        }
+        let is_sound = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ogg") || e.eq_ignore_ascii_case("wav"));
+        if is_sound && is_plain_path(rel) && !data.join(rel).is_file() {
+            // A missing sound must not stop the conversion of a whole map.
+            let Ok(src) = local(old, rel) else {
+                plan.notes.push(t!("Error – sound {name} is missing in both games"));
+                continue;
+            };
+            let extra = Path::new("extraSounds").join(rel);
+            let prefix = "../".repeat(base.strip_prefix(root)?.components().count());
+            xml.set(id, "filename", &format!("{prefix}{}", extra.to_string_lossy().replace('\\', "/")));
+            plan.textures.push((src, extra));
             continue;
         }
         let Some((src, extra)) = data_file(rel, data, old, is_texture)? else {

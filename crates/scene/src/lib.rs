@@ -46,6 +46,7 @@ mod material_edit;
 pub mod freeze;
 mod material_maps;
 pub mod map_check;
+pub mod map_upgrade;
 pub mod map_placeables;
 pub mod material_replace;
 pub mod mesh_info;

@@ -1776,6 +1776,10 @@ fn full_sample_sweep() -> Result<()> {
     fs::create_dir_all(&out)?;
     let mut sources = BTreeMap::new();
     for dir in [samples.clone(), samples.join("to_convert")] {
+        // The folder with the selection is optional.
+        if !dir.is_dir() {
+            continue;
+        }
         for entry in fs::read_dir(dir)? {
             let file = entry?.path();
             let name = file.file_stem().unwrap().to_string_lossy();
@@ -2499,5 +2503,19 @@ fn shop_names_from_the_old_game_become_plain_text() -> Result<()> {
         l10n.shop_name(&mut xml, &dir, &mut vec![]);
         assert!(xml.write().contains(&format!("<name>{new}</name>")), "{old}: {}", xml.write());
     }
+    Ok(())
+}
+
+/// Converts one unpacked mod: `BETTER_GE_FS22_MAP=folder BETTER_GE_OUT=new folder`.
+#[test]
+#[ignore = "needs an FS22 mod and both games"]
+fn converts_one_mod() -> Result<()> {
+    let (Some(src), Some(dest)) = (std::env::var_os("BETTER_GE_FS22_MAP"), std::env::var_os("BETTER_GE_OUT")) else {
+        return Err("BETTER_GE_FS22_MAP and BETTER_GE_OUT".into());
+    };
+    let paths = PathConfig::default();
+    let plan = Plan::scan(&PathBuf::from(src).join("modDesc.xml"))?;
+    println!("{:?}", plan.dependencies);
+    plan.convert_to(&PathBuf::from(dest), &paths, &old_data(&paths), true, None, Choice::Substitute, None)?;
     Ok(())
 }

@@ -46,7 +46,9 @@ fn aliases(path: &Path) -> Vec<PathBuf> {
         .to_ascii_lowercase()
         .as_str()
     {
-        "png" | "tga" | "jpg" => names.push(path.with_extension("dds")),
+        // The game reads density maps and info layers in its own formats, the files name the exchange format.
+        "png" => names.extend(["dds", "gdm", "grle"].map(|e| path.with_extension(e))),
+        "tga" | "jpg" => names.push(path.with_extension("dds")),
         "wav" => names.push(path.with_extension("ogg")),
         _ => (),
     }
@@ -96,6 +98,9 @@ impl Check<'_> {
         let found = if let Some(rel) = name.strip_prefix("$data/") {
             relative(Path::new(""), rel)
                 .is_some_and(|p| aliases(&p).iter().any(|a| self.data.join(a).is_file()))
+        } else if name.strip_prefix("data/vehicles/").or(name.strip_prefix("data/placeables/")).is_some() && self.data.join(&name[5..]).is_file() {
+            // Savegame files name the base game without "$".
+            true
         } else {
             let parent = source.parent().unwrap_or(Path::new(""));
             [parent, Path::new("")].into_iter().any(|p| {
