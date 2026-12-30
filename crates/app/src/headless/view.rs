@@ -59,6 +59,9 @@ impl View {
                 focus = scene.sync.bounds_of(map, &map.roots());
             }
         }
+        if reset && scene.region.is_some() && terrain.is_some() && args.get("camera").is_none() && args.get("lookAt").is_none() {
+            overview = true;
+        }
         let target = args.get("node").or_else(|| args.get("stableId"));
         if args.get("detail").is_some() && (target.is_some() || args.get("highlight").is_some()) {
             return Err("Use detail alone instead of node or highlight".into());
@@ -99,6 +102,11 @@ impl View {
             c.orthographic = true;
             c.ortho_height = (t.height as f32 - 1.).max((t.width as f32 - 1.) / aspect) * t.units_per_pixel;
             c.far = c.far.max(t.height_scale + 200.);
+            if let Some(super::space::Region([x, z, r])) = scene.region {
+                c.position.x = x;
+                c.position.z = z;
+                c.ortho_height = 2. * r / aspect.min(1.);
+            }
         } else if let Some(b) = focus {
             c.focus(b.truncate(), b.w / aspect.min(1.));
             c.far = c.far.max(c.orbit_distance + b.w + 10.);
@@ -157,11 +165,65 @@ impl View {
         self.frame(gpu, s, false)?.list(map, args)
     }
 
+    pub fn orbit(&self, index: usize, count: usize) -> Self {
+        let mut v = *self;
+        let c = &mut v.camera;
+        let pivot = c.position + c.forward() * c.orbit_distance;
+        c.yaw += std::f32::consts::TAU * index as f32 / count as f32;
+        c.position = pivot - c.forward() * c.orbit_distance;
+        v
+    }
+
+    pub fn best_view(&self, gpu: &Gpu, s: &mut Prepared, map: &MapDocument, args: &Value) -> Result<(Self, Value)> {
+        let key = args
+            .get("node")
+            .or_else(|| args.get("detail"))
+            .or_else(|| args.get("stableId"))
+            .ok_or("autoView requires node or detail")?;
+        let n = resolve(map, key)?;
+        let pivot = self.camera.position + self.camera.forward() * self.camera.orbit_distance;
+        let mut best = None;
+        let mut scores = Vec::new();
+        let scale = 320.0 / (self.size[0].max(self.size[1]) as f32);
+        for i in 0..8 {
+            let mut candidate = self.orbit(i, 8);
+            let cam = &mut candidate.camera;
+            cam.pitch = if i % 2 == 0 { -0.33 } else { -0.68 };
+            cam.roll = 0.;
+            cam.position = pivot - cam.forward() * cam.orbit_distance;
+            let mut preview = candidate;
+            preview.size = self.size.map(|v| (v as f32 * scale).round().max(1.) as u32);
+            let score = preview.frame(gpu, s, false)?.coverage(map, n);
+            scores.push(score);
+            if score > 0 && best.as_ref().is_none_or(|(old, _)| score > *old) {
+                best = Some((score, candidate));
+            }
+        }
+        let (_, v) = best.ok_or("Target not visible from the eight tested directions")?;
+        Ok((v, json!(scores)))
+    }
+
     pub fn screenshot(&self, gpu: &Gpu, s: &mut Prepared, map: &MapDocument, args: &Value) -> Result<(egui::ColorImage, Value)> {
-        let mut image = capture::draw(&mut s.scene, &gpu.device, &gpu.queue, &self.camera, self.time, self.size)?;
+        let mode = args["mode"].as_str().unwrap_or("color");
+        if !matches!(mode, "color" | "objects" | "semantic" | "depth") {
+            return Err("Expected color, objects, semantic or depth".into());
+        }
         let mut result = self.info();
+        let cached = s.color.as_ref().is_some_and(|(v, _)| v == self);
+        let mut image = if mode == "color" {
+            if !cached {
+                let image = capture::draw(&mut s.scene, &gpu.device, &gpu.queue, &self.camera, self.time, self.size)?;
+                s.color = Some((*self, image));
+            }
+            s.color.as_ref().unwrap().1.clone()
+        } else {
+            self.frame(gpu, s, false)?.diagnostic(map, mode, args, &mut result)?
+        };
+        result["mode"] = json!(mode);
+        result["cached"] = json!(mode == "color" && cached);
         if args["ids"] == true || ["highlight", "category", "detail"].iter().any(|k| args.get(k).is_some()) {
-            self.frame(gpu, s, true)?.annotate(map, args, &mut image, &mut result)?;
+            self.frame(gpu, s, mode == "color" && !cached)?
+                .annotate(map, args, &mut image, &mut result)?;
         } else {
             result["labels"] = json!([]);
         }
@@ -174,16 +236,20 @@ impl View {
     }
 }
 
-pub fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> Result<()> {
-    use std::io::Write;
+pub fn png_bytes(image: &egui::ColorImage) -> Result<Vec<u8>> {
     let [w, h] = image.size;
     let rgb: Vec<_> = image.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b()]).collect();
     let mut bytes = Vec::new();
     let mut enc = png::Encoder::new(&mut bytes, w as u32, h as u32);
     enc.set_color(png::ColorType::Rgb);
     enc.write_header()?.write_image_data(&rgb)?;
+    Ok(bytes)
+}
+
+pub fn save_png(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
     let mut f = std::fs::File::create_new(path)?;
-    if let Err(e) = f.write_all(&bytes).and_then(|_| f.sync_all()) {
+    if let Err(e) = f.write_all(bytes).and_then(|_| f.sync_all()) {
         drop(f);
         let _ = std::fs::remove_file(path);
         return Err(e.into());

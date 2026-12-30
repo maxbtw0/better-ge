@@ -111,6 +111,16 @@ fn tool_result(name: &str, reply: Reply) -> Value {
             let image = json!({ "type": "image", "data": v["png"].take(), "mimeType": "image/png" });
             json!({ "content": [image, text(&v.to_string())] })
         }
+        Ok(mut v) if name == "render_views" => {
+            let mut content = Vec::new();
+            if let Some(frames) = v["views"].as_array_mut() {
+                for frame in frames {
+                    content.push(json!({"type":"image","data":frame["png"].take(),"mimeType":"image/png"}));
+                }
+            }
+            content.push(text(&v.to_string()));
+            json!({"content":content})
+        }
         Ok(Value::String(s)) => json!({ "content": [text(&s)] }),
         Ok(v) => json!({ "content": [text(&serde_json::to_string_pretty(&v).unwrap_or_default())] }),
     }

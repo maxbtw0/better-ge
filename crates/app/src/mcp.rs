@@ -152,6 +152,19 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 fn serve(stream: TcpStream, token: &str, calls: &mpsc::Sender<Call>, wake: &dyn Fn()) {
+    exchange(stream, token, |method, params| {
+        let (tx, rx) = mpsc::channel();
+        if calls.send(Call { method, params, reply: tx }).is_err() {
+            return Err("Better GE is closing".into());
+        }
+        wake();
+        rx.recv_timeout(Duration::from_secs(MAX_TIMEOUT + 60)).unwrap_or_else(|_| Err("Better GE did not answer".into()))
+    });
+}
+
+/// One loopback request. The standalone server uses this synchronously so that
+/// document changes are ordered and the last reply is flushed before shutdown.
+pub(crate) fn exchange(stream: TcpStream, token: &str, handle: impl FnOnce(String,Value) -> Reply) {
     #[derive(Deserialize)]
     struct Request {
         token: String,
@@ -168,18 +181,16 @@ fn serve(stream: TcpStream, token: &str, calls: &mpsc::Sender<Call>, wake: &dyn 
     if !same(&request.token, token) {
         return;
     }
-    let (tx, rx) = mpsc::channel();
-    let answer = if calls.send(Call { method: request.method, params: request.params, reply: tx }).is_ok() {
-        wake();
-        rx.recv_timeout(Duration::from_secs(MAX_TIMEOUT + 60)).unwrap_or_else(|_| Err("Better GE did not answer".into()))
-    } else {
-        Err("Better GE is closing".into())
-    };
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
+    let answer = handle(request.method,request.params);
     let answer = match answer {
         Ok(v) => json!({ "ok": v }),
         Err(e) => json!({ "error": e }),
     };
-    let _ = writeln!(&stream, "{answer}");
+    let mut out = std::io::BufWriter::new(stream);
+    if serde_json::to_writer(&mut out,&answer).is_ok() {
+        let _ = writeln!(out);
+    }
 }
 
 /// Ausgabe kürzen, Anfang und Ende bleiben.

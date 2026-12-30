@@ -20,7 +20,14 @@ pub(super) fn list(write: bool, python: bool, rendering: bool) -> Vec<Value> {
         add("run_python","Execute Python on this document. ge is betterGE. Resolve stableId via ge.resolveId, never pass XML nodeId directly. Variables persist per document. One undo step per call, exceptions roll back scene changes. Use save_as for output.",json!({"code":s,"timeout":{"type":"integer","minimum":1,"maximum":crate::mcp::MAX_TIMEOUT,"default":crate::mcp::TIMEOUT}}),&["code"],true,true);
     }
     let key = json!({"description":"stableId string from find_nodes or unique numeric XML nodeId","oneOf":[s,{"type":"integer","minimum":0}]});
+    let region = json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3,"description":"World X,Z and radius in metres. Limits GPU assets, not the document."});
+    let category = json!({"type":"string","enum":["bridge","road","building","vegetation","water","rock","gate","fence","other"],"description":"Estimated from scene names and asset paths"});
+    let mut query = json!({"node":key,"radius":{"type":"number","minimum":0,"maximum":100000,"default":100},"name":s,"category":category,"grouped":{"type":"boolean","default":true},"limit":{"type":"integer","minimum":1,"maximum":200},"offset":{"type":"integer","minimum":0}});
+    add("relationships","Ancestors, field containment, nearest locked group, nearby shapes and references with common ancestors and offsets. Proximity does not imply ownership.",query.clone(),&["node"],true,false);
+    query["center"] = json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3});
+    add("nearby","Search the whole document by horizontal distance from node or center [X,Y,Z]. Uses object origins, including hidden nodes.",query,&[],true,false);
     if rendering {
+        add("set_region","Load render assets around X,Z on next request, or null for the full scene. Clears camera and comparison baseline when changed.",json!({"region":{"oneOf":[region,{"type":"null"}]}}),&["region"],true,true);
         let mut camera = json!({
             "camera":{"type":"array","items":{"type":"number"},"minItems":5,"maxItems":5,"description":"World x,y,z, yaw and pitch in degrees. Zero faces -Z."},
             "lookAt":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
@@ -36,6 +43,8 @@ pub(super) fn list(write: bool, python: bool, rendering: bool) -> Vec<Value> {
             true,
             false,
         );
+        camera["autoView"] =
+            json!({"type":"boolean","description":"With node, test eight directions and choose the largest visible area."});
         add(
             "set_camera",
             "Change the AI camera only. Frame a node, use overview for a top view or set a camera pose with optional lookAt.",
@@ -46,14 +55,29 @@ pub(super) fn list(write: bool, python: bool, rendering: bool) -> Vec<Value> {
         );
         camera["ids"] = json!({"type":"boolean"});
         camera["time"] = json!({"type":"number","minimum":0,"maximum":86400});
-        let category = json!({"type":"string","enum":["bridge","road","building","vegetation","water","rock","other"],"description":"Estimated from scene names and asset paths"});
         let grouped = json!({"type":"boolean","default":true,"description":"Combine parts within the nearest locked group"});
         camera["category"] = category.clone();
         camera["grouped"] = grouped.clone();
         camera["highlight"] = json!({"oneOf":[key,{"type":"array","items":key,"minItems":1,"maxItems":6,"uniqueItems":true}],"description":"One node or up to six nodes in distinct colours. Returns RGB legend with visible pixel counts."});
         camera["detail"] = key.clone();
         camera["labelLimit"] = json!({"type":"integer","minimum":0,"maximum":200,"default":16});
-        add("screenshot","Render current edits as PNG. highlight outlines selected nodes, category outlines matching objects, detail frames and outlines a node. ids adds optional labels. Camera options persist.",camera,&[],true,false);
+        camera["mode"] = json!({"type":"string","enum":["color","objects","semantic","depth"]});
+        camera["depthRange"] =
+            json!({"type":"number","exclusiveMinimum":0,"description":"Depth at the dark end in metres. Automatic if omitted."});
+        let mut batch = camera.clone();
+        batch["views"] = json!({"type":"integer","minimum":1,"maximum":8,"default":4});
+        add(
+            "render_views",
+            "Orbit around node, detail or lookAt in one request. Returns one PNG per angle.",
+            batch,
+            &[],
+            true,
+            false,
+        );
+        camera["baseline"] =
+            json!({"type":"boolean","description":"Remember this plain color image and camera for this document."});
+        camera["compare"] = json!({"type":"boolean","description":"Use saved camera and time, show changed pixels in red."});
+        add("screenshot","Render edits as PNG. Use objects for all visible nodes, semantic for categories, depth for linear camera distance. highlight outlines selected nodes, detail frames and outlines a node. Camera options persist.",camera,&[],true,false);
         add("visible_objects","List all visible scene objects in this view by pixel coverage. Includes stable IDs, inclusive bounds and a covered pixel. Page with nextOffset. Use grouped=false to see individual nodes.",json!({"name":s,"category":category,"grouped":grouped,"limit":{"type":"integer","minimum":1,"maximum":200},"offset":{"type":"integer","minimum":0}}),&[],true,false);
         add(
             "pick_pixel",
@@ -91,10 +115,14 @@ pub(super) fn list(write: bool, python: bool, rendering: bool) -> Vec<Value> {
         false,
         false,
     );
+    let mut open = json!({"path":s,"scene":s});
+    if rendering {
+        open["region"] = region;
+    }
     add(
         "open_document",
         "Open .i3d, mod folder, modDesc.xml or ZIP. Supply exact scene from inspect_project for multiple I3Ds.",
-        json!({"path":s,"scene":s}),
+        open,
         &["path"],
         false,
         true,

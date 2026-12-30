@@ -309,6 +309,10 @@ impl TextureManager {
     /// Texturen der Map anfordern (bereits bekannte werden nicht neu geladen). Übernimmt nur geänderte Materialien.
     /// `true`, wenn sich dabei Shader oder Texturen geändert haben, nicht nur Werte.
     pub fn request_map(&mut self, map: &MapDocument) -> bool {
+        self.request_map_materials(map, |_| true)
+    }
+
+    pub(crate) fn request_map_materials(&mut self, map: &MapDocument, include: impl Fn(u32)->bool) -> bool {
         let data = |s: &str| map.resolve_path(s);
         let base = crate::render_sync::reference_material_base(map) as usize;
         if self.cache.sources.len() != base {
@@ -317,6 +321,7 @@ impl TextureManager {
         let mut structural = false;
         let mut keys = Vec::new();
         for slot in 1..base {
+            if map.materials().get(slot - 1).is_some_and(|m| !include(m.material_id)) { continue; }
             let tint = map.materials().get(slot - 1).and_then(|m| self.tints.get(&m.material_id));
             let map_file = |id: u32| match tint.and_then(|t| t.file(id)) {
                 Some(name) => Some((name.to_string(), data(name))),

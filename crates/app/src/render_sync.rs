@@ -563,6 +563,11 @@ impl RenderSync {
 
     /// Shapes der Map und – falls `refs` gegeben – die geladenen Inhalte der ReferenceNodes.
     pub fn extract_with(map: &MapDocument, table: &MeshTable, refs: Option<&RefLibrary>) -> RenderSync {
+        Self::extract_filtered(map, table, refs, |_| true)
+    }
+
+    /// Keep parent conditions and LOD ranges even if only a region is resident.
+    pub(crate) fn extract_filtered(map: &MapDocument, table: &MeshTable, refs: Option<&RefLibrary>, include: impl Fn(NodeId) -> bool) -> RenderSync {
         let lookup = Lookup::new(map, table, refs, map.nodes());
         let mut rs = RenderSync {
             materials: material_places(map),
@@ -590,7 +595,9 @@ impl RenderSync {
                     contexts[c.index()].lod = Some((n, min, max));
                 }
             }
-            work.push((n, context));
+            if include(n) {
+                work.push((n, context));
+            }
         }
         rs.extract_nodes(&lookup, &work, &mut SyncUpdate::default());
         rs.pick_tree.refit(&rs.spheres, 0, rs.spheres.len());

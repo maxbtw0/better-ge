@@ -25,15 +25,15 @@ const COLORS: [[u8; 3]; 6] = [
 
 pub struct Frame {
     pub view: View,
-    pixels: Vec<ObjectPixel>,
-    nodes: Vec<NodeId>,
+    pub(super) pixels: Vec<ObjectPixel>,
+    pub(super) nodes: Vec<NodeId>,
 }
 
-fn object(map: &MapDocument, n: NodeId) -> Value {
+pub(super) fn object(map: &MapDocument, n: NodeId) -> Value {
     json!({"stableId":map.stable_id(n),"nodeId":map.node_id_attr(n),"name":map.name(n),"tag":map.tag(n)})
 }
 
-fn group(map: &MapDocument, n: NodeId) -> NodeId {
+pub(super) fn group(map: &MapDocument, n: NodeId) -> NodeId {
     std::iter::successors(Some(n), |&p| map.parent(p))
         .find(|&p| matches!(map.document().get_raw(p, "lockedgroup"), Some("true" | "1")))
         .unwrap_or(n)
@@ -41,6 +41,8 @@ fn group(map: &MapDocument, n: NodeId) -> NodeId {
 
 const CATEGORIES: &[(&str, &[&str])] = &[
     ("bridge", &["bridge", "brücke", "bruecke"]),
+    ("gate", &["gate", "hoftor"]),
+    ("fence", &["fence", "zaun"]),
     ("road", &["road", "street", "highway", "strasse", "straße", "sidewalk"]),
     (
         "vegetation",
@@ -79,7 +81,7 @@ const CATEGORIES: &[(&str, &[&str])] = &[
     ("other", &[]),
 ];
 
-fn category(map: &MapDocument, n: NodeId) -> &'static str {
+pub(super) fn category(map: &MapDocument, n: NodeId) -> &'static str {
     // Prefer a concrete object name over its more general surroundings (e.g.
     // horizontalRockBigHalf under river). Only consult ancestors for generic LODs.
     let classify = |name: String| {
