@@ -13,6 +13,7 @@ import io
 import lzma
 import os
 import re
+import shlex
 import struct
 import shutil
 import subprocess
@@ -141,7 +142,21 @@ def release_env():
         for spelling in dict.fromkeys((str(source), source.as_posix())):
             flags.append(f"--remap-path-prefix={spelling}={target}")
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
+
+    # MSVC puts paths from C/C++ assertions into the binary, including wide strings.
+    native_flags = ["/FC", *(f"/d1trimfile:{path}" for path in (ROOT, cargo_home, sysroot, home))]
+    env["CC_SHELL_ESCAPED_FLAGS"] = "1"
+    for name in ("CFLAGS", "CXXFLAGS"):
+        env[name] = " ".join((env.get(name, ""), shlex.join(native_flags))).strip()
     return env
+
+
+def check_build_paths(binary):
+    data = binary.read_bytes().lower()
+    for path in (Path.home().resolve(), ROOT):
+        for spelling in (str(path), path.as_posix()):
+            if any(spelling.encode(encoding).lower() in data for encoding in ("utf-8", "utf-16-le")):
+                sys.exit(f"{binary.name}: an absolute local path is still embedded in the binary")
 
 
 def build_installer():
@@ -149,6 +164,8 @@ def build_installer():
     env = release_env()
     for crate in ("app", "setup"):
         subprocess.run(["cargo", "build", "--release", "-p", crate], cwd=ROOT, env=env, check=True)
+    for name in ("betterGE.exe", "betterGE-Setup.exe"):
+        check_build_paths(ROOT / "target/release" / name)
     shutil.copy2(ROOT / "target/release/betterGE.exe", DIST / "betterGE.exe")
     out = DIST / "betterGE-Setup.exe"
     with tempfile.TemporaryDirectory(prefix="betterGE-", dir=DIST) as tmp:
