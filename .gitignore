@@ -20,3 +20,6 @@ __pycache__/
 
 # Aus den Spielarchiven entpackte Dateien
 /dataS/
+
+# Interne Planung, bleibt lokal
+/docs/intern/

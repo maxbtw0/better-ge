@@ -1,7 +1,7 @@
 # Plan: Allgemeiner Übersetzer für GIANTS-Shader
 
 Stand 2026-12-30. Status: **Etappe 1 umgesetzt** (`crates/render/src/gslc`, `shaders/base.gsl`), aus Etappe 2 und 3 Terrain-Abfragen
-und Brechung, aus Etappe 4 die Arrays. Der GE-Vergleich T14 passt (`docs/ge-tests.md`). Offenes: `docs/aufgaben.md`, Format: `docs/format/shaders.md`.
+und Brechung, aus Etappe 4 die Arrays. Der GE-Vergleich T14 passt (`docs/ge-tests.md`). Format: `docs/format/shaders.md`.
 
 ## Ziel
 Better GE übersetzt jede GIANTS-Shader-XML beim Laden, auch unbekannte aus Mods. Der Übersetzer kennt dabei keine

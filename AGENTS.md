@@ -6,8 +6,9 @@ Kein reiner Map-Editor: In Texten und Doku „I3D“ schreiben, „Map“ nur be
 Kommunikation mit dem Nutzer: Deutsch.
 
 ## Stand
-Phase 0 (Formate) abgeschlossen, Backend, Editor-App und Werkzeuge laufen und werden ausgebaut. Offene Punkte: `docs/aufgaben.md`,
-Planung im Großen: `ROADMAP.md` und `ROADMAP-CONVERTER.md` (FS22 → FS25). Erkenntnisse zum Binärformat stehen in
+Phase 0 (Formate) abgeschlossen, Backend, Editor-App und Werkzeuge laufen und werden ausgebaut. Öffentliche Roadmap: `ROADMAP.md`.
+Interne Planung nur lokal unter `docs/intern/` (nie committen): `aufgaben.md` (offene Punkte), `ROADMAP.md`, `ROADMAP-CONVERTER.md`.
+Erkenntnisse zum Binärformat stehen in
 `docs/format/`. Jede Behauptung dort ist als **verifiziert** (Roundtrip/GE-Test) oder **Hypothese** markiert.
 
 Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python-API).

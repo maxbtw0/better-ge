@@ -51,11 +51,17 @@ Du siehst jedes Material mit Vorschaukugel, Name und ID und änderst Lack, Textu
 
 ### Blender und zurück, ohne etwas zu verlieren
 
-Mit **Datei → In Blender öffnen** landet das Fahrzeug samt Materialien und Bones in Blender. **An Better GE senden** holt deine Änderungen zurück, und zwar nur die. Vorher siehst du eine Liste, hinterher reicht ein einziges Undo.
+Mit **Datei → In Blender öffnen** landet das Fahrzeug samt Materialien und Bones in Blender. Dort bearbeitest du das Mesh wie gewohnt. Hier bekommt die halbe Motorhaube ein anderes Material:
 
-Getestet am Vario, bei dem viele bewegliche Teile in gemeinsamen Meshes stecken: Nach einem Lackwechsel in Blender war die Geometriedatei **bytegleich mit dem Original**. In der I3D hatte sich genau eine Zeile geändert.
+![Fendt 700 Vario in Blender: Die linke Hälfte der Motorhaube ist ausgewählt, rechts das Panel von Better GE.](docs/images/blender-auswahl.png)
 
-[![Der Vario wird in Blender rot lackiert und an Better GE zurückgesendet.](docs/images/fendt-bridge.gif)](docs/images/fendt-bridge.mp4)
+**Send to Better GE** schickt die Änderungen zurück. Du siehst vorher genau, was sich ändert, und hinterher reicht ein einziges Undo:
+
+| 1. Änderungen prüfen | 2. Übernehmen |
+|---|---|
+| ![Änderungsliste in Better GE: 1474 Dreiecke bekommen ein anderes Material.](docs/images/blender-liste.png) | ![Der Vario in Better GE mit halb roter, halb grüner Motorhaube.](docs/images/blender-ergebnis.png) |
+
+Geändert werden nur diese 1474 Dreiecke. Alles andere bleibt, wie es war, auch bewegliche Teile, die sich ein gemeinsames Mesh teilen.
 
 ### Werkzeuge für die ganze Map
 
@@ -64,7 +70,6 @@ Getestet am Vario, bei dem viele bewegliche Teile in gemeinsamen Meshes stecken:
 - **Terrain und Vegetation** · Höhe, Bodentexturen und Pflanzen malen oder nach Regeln verteilen lassen.
 - **Placeable Toolkit** · Tore und Türen animieren und im Editor abspielen, dazu Trigger, Sounds und Lichter.
 - **Asset Browser** · Spielinhalte und eigene Modelle mit Vorschaubild suchen und in die Szene ziehen. GLB, glTF, FBX und OBJ lassen sich direkt importieren.
-- **Map-Prüfung** · Findet schwebende Bäume, fehlende Startpunkte und fehlerhafte Verkehrswege und springt zur Stelle.
 
 ### Automatisieren, was dich nervt
 
@@ -87,13 +92,13 @@ Jeder Lauf ist ein Undo-Schritt. Über **MCP** können auch KI-Programme wie Cla
 
 Better GE ist in Entwicklung. Arbeite mit Kopien deiner Mods und prüfe das Ergebnis im Spiel. Das sind die größten Baustellen:
 
-- **Der Konverter FS22 → FS25 ist nicht ausgereift.** Er nimmt dir viel Handarbeit ab, liefert aber nicht immer einen fertigen Mod. In einer Testsammlung aus 52 Mods blieben zuletzt (23.12.2026) bei neun Punkte offen, die du selbst entscheiden musst. Auch ein Protokoll ohne Befund ersetzt keinen Spieltest. Eigene Lua-Skripte schreibt er nicht um, und die Konvertierung ganzer Maps ist noch neu. [Stand des Konverters](ROADMAP-CONVERTER.md)
+- **Der Konverter FS22 → FS25 ist nicht ausgereift.** Er nimmt dir viel Handarbeit ab, liefert aber nicht immer einen fertigen Mod. In einer Testsammlung aus 52 Mods blieben zuletzt (23.12.2026) bei neun Punkte offen, die du selbst entscheiden musst. Auch ein Protokoll ohne Befund ersetzt keinen Spieltest. Eigene Lua-Skripte schreibt er nicht um, und die Konvertierung ganzer Maps ist noch neu. [Mehr zum Konverter](docs/fs22-konverter.md)
 - **Das Bild gleicht dem Spiel nicht in allem.** Lack, Glas und Licht liegen nah am GIANTS Editor, viele Spezialshader sind aber noch nicht verglichen. Es fehlen Füllgut-Haufen, Partikel, Wind in Gras und Feldfrüchten und die Wassersimulation.
 - **Einiges wartet auf den Spieltest.** Das betrifft vor allem Straßenverkehr, animierte Tore und Gebäude, die mit Better GE auf die Map gesetzt wurden.
 - **Lua-Skripte des GIANTS Editors laufen nicht.** Viele bekannte Helfer sind als Python-Werkzeug schon eingebaut, deine eigenen musst du übertragen.
 - **Manche Fenster fehlen noch**, zum Beispiel für Partikel und Nachbearbeitungseffekte.
 
-Alles Offene steht in der [Aufgabenliste](docs/aufgaben.md).
+Was als Nächstes kommt, steht in der [Roadmap](ROADMAP.md).
 
 ## Loslegen
 

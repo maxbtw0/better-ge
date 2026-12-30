@@ -7,7 +7,7 @@ geschrieben, Test `basegame_files_roundtrip`), die Umgebungsbilder von mapUS und
 Code: `crates/scene/src/environment/` (Werte), `crates/render/src/day.rs` (Darstellung), `crates/app/src/environment.rs`
 (Verbindung), Fenster „Umgebung“.
 
-Kein Wert ist bisher mit einem Bild aus dem GE verglichen (offen unter D in [aufgaben.md](../aufgaben.md)). Alles mit [H] beruht auf
+Kein Wert ist bisher mit einem Bild aus dem GE verglichen. Alles mit [H] beruht auf
 Schlüssen aus Dateien und Skripten.
 
 Icons (Fenster „Icons“) benutzen die Vorschau nicht: Licht, Umgebungsbild, Nässe, Schnee und Sichtbarkeitsmasken bleiben fest
