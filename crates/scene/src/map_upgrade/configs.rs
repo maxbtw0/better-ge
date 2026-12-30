@@ -52,7 +52,8 @@ const REPLACED: [&str; 12] = [
 ];
 
 /// Without counterpart in FS25 (`growth` is part of the foliage XML now).
-const REMOVED: [&str; 2] = ["growth", "competitiveMultiplayer"];
+/// The helpers name persons of FS22, the game brings its own.
+const REMOVED: [&str; 3] = ["growth", "competitiveMultiplayer", "helpers"];
 
 const NPCS: [&str; 6] = ["GRANDPA", "FORESTER", "FARMER", "HELPER", "ANIMAL_DEALER", "FISHERMAN"];
 
@@ -376,6 +377,13 @@ impl Config<'_> {
                     continue;
                 };
                 self.doc.set(n, "layerName", &new);
+                // Stones have three channels, some maps claim four.
+                let bits = self.p.old_plants.iter().find(|p| p.single && p.name.eq_ignore_ascii_case(&old)).map(|p| p.channels());
+                for key in ["numChannels", "numStateChannels"] {
+                    if let Some(bits) = bits.filter(|&b| number::<u32>(&self.doc, n, key).is_some_and(|v| v > b)) {
+                        self.doc.set(n, key, &bits.to_string());
+                    }
+                }
                 if let (true, Some(p), Some(s)) = (mapping, plant, number::<usize>(&self.doc, n, "state")) {
                     let state = p.states.get(s).copied().unwrap_or(s as u32);
                     self.doc.set(n, "state", &state.to_string());

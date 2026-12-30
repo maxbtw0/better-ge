@@ -1726,7 +1726,7 @@
  "Invalid ZIP size": "ZIP-Größe ungültig",
  "Invalid export format": "Ungültiges Exportformat",
  "Invalid external shapes path": "Ungültiger externer Shapes-Pfad",
- "Invalid external vehicle path": "Ungültiger externer Fahrzeugpfad",
+ "Invalid path of the external scene": "Ungültiger Pfad der externen Szene",
  "Invalid l10n prefix {prefix}": "Ungültiges l10n-Präfix {prefix}",
  "Invalid light path": "Lichtpfad ungültig",
  "Invalid modDesc.xml": "Ungültige modDesc.xml",

@@ -39,6 +39,11 @@ pub(super) struct OldPlant {
 }
 
 impl OldPlant {
+    /// Channels of its own density map.
+    pub fn channels(&self) -> u32 {
+        self.bits
+    }
+
     /// States on the map without counterpart among `new`.
     pub fn lost(&self, new: &[String]) -> Vec<String> {
         (1..self.used.len())

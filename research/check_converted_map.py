@@ -63,6 +63,15 @@ for kind, reference in (("detailMapId", "grass01_diffuse"), ("normalMapId", "gra
         if dds(disk(name)) != want:
             bad.append(f"terrain {attr(tag, 'name')}: {name} is {dds(disk(name))}, the array needs {want}")
 
+for tag in re.findall(r"<InfoLayer [^>]*>", text):
+    if attr(tag, "runtime") != "true":
+        bad.append(f"info layer {attr(tag, 'name')}: not kept at runtime, the game does not find it")
+if "<helpers" in config:
+    bad.append("map configuration: helpers of FS22")
+for tag in re.findall(r"<type [^>]*>", desc):
+    if "placeableTypes" in desc and "usbandry" in (attr(tag, "parent") or "") and not (attr(tag, "filename") or "").startswith("$dataS"):
+        bad.append(f"building type {attr(tag, 'name')}: no script file, the game looks for it in the mod")
+
 old_icons = {i for i, n in files.items() if "markerIcons_diffuse" in n}
 for m in re.findall(r"<Material [^>]*/>|<Material [^>]*[^/]>.*?</Material>", text, re.S):
     name, shader = attr(m, "name"), files.get(attr(m, "customShaderId") or "", "")

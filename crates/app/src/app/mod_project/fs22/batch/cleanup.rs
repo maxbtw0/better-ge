@@ -244,7 +244,12 @@ pub(super) fn milk_pasture(meta: &mut Document) -> Result<()> {
     };
     let known = meta.children(list).any(|t| meta.get_raw(t, "name") == Some(placeable::MILK_PASTURE));
     if !known {
-        let ty = meta.create_element_with("type", &[("name", placeable::MILK_PASTURE), ("parent", "cowHusbandryPasture")]);
+        let ty = meta.create_element_with("type", &[
+            ("name", placeable::MILK_PASTURE),
+            ("parent", "cowHusbandryPasture"),
+            ("className", "Placeable"),
+            ("filename", "$dataS/scripts/placeables/Placeable.lua"),
+        ]);
         let milk = meta.create_element_with("specialization", &[("name", "husbandryMilk")]);
         meta.append_child(ty, milk)?;
         meta.append_child(list, ty)?;
@@ -442,7 +447,9 @@ mod tests {
         milk_pasture(&mut meta)?;
         milk_pasture(&mut meta)?;
         let text = meta.write();
-        assert_eq!(text.matches(r#"<type name="cowHusbandryPastureMilk" parent="cowHusbandryPasture">"#).count(), 1, "{text}");
+        assert_eq!(text.matches(r#"<type name="cowHusbandryPastureMilk" parent="cowHusbandryPasture""#).count(), 1, "{text}");
+        // The game looks for the script of the parent in the folder of the mod.
+        assert!(text.contains(r#"filename="$dataS/scripts/placeables/Placeable.lua""#) && text.contains(r#"className="Placeable""#), "{text}");
         assert_eq!(text.matches(r#"<specialization name="husbandryMilk"/>"#).count(), 1, "{text}");
         Ok(())
     }

@@ -203,18 +203,23 @@ impl Plan {
                         .and_then(|&n| source.text(n))
                     {
                         let name = i3dxml::unescape(name.trim());
-                        // Local store XML with an FS22 base-game vehicle scene. Its node
+                        // Local store XML with a scene of the FS22 base game. Its node
                         // paths and materials describe the FS22 scene, even if FS25 has one
                         // with the same name. Both the scene and its binary are read from
                         // LS22, never written there.
-                        if kind == Kind::Vehicle && parent == file {
-                            if let Some(rel) = name.strip_prefix("$data/vehicles/") {
-                                let src = Path::new("vehicles").join(rel);
+                        let folders = match kind {
+                            Kind::Vehicle => Some(("vehicles", "extraVehicles")),
+                            Kind::Building => Some(("placeables", "extraPlaceables")),
+                            Kind::Map => None,
+                        };
+                        if let Some((from, to)) = folders.filter(|_| parent == file) {
+                            if let Some(rel) = name.strip_prefix(&format!("$data/{from}/")) {
+                                let src = Path::new(from).join(rel);
                                 if !super::is_plain_path(rel)
                                 {
-                                    return Err(t!("Invalid external vehicle path").into());
+                                    return Err(t!("Invalid path of the external scene").into());
                                 }
-                                let target = Path::new("extraVehicles").join(rel);
+                                let target = Path::new(to).join(rel);
                                 if root.join(&target).exists() {
                                     return Err(t!("Target of the external scene is already taken").into());
                                 }

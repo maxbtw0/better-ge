@@ -2506,6 +2506,22 @@ fn shop_names_from_the_old_game_become_plain_text() -> Result<()> {
     Ok(())
 }
 
+/// The biogas plants of Landersum only bring an XML, their model belongs to FS22.
+#[test]
+fn buildings_with_a_scene_of_the_old_game_are_converted() -> Result<()> {
+    let dir = temp_dir("building_of_the_old_game");
+    fs::write(dir.join("modDesc.xml"), r#"<modDesc><storeItems><storeItem xmlFilename="a.xml"/><storeItem xmlFilename="b.xml"/></storeItems></modDesc>"#)?;
+    let shop = |scene: &str| format!(r#"<placeable type="sellingStation"><base><filename>$data/{scene}</filename></base><sellingStation/></placeable>"#);
+    fs::write(dir.join("a.xml"), shop("placeables/planET/bga.i3d"))?;
+    fs::write(dir.join("b.xml"), shop("placeables/../../bga.i3d"))?;
+    let plan = Plan::scan(&dir.join("modDesc.xml"))?;
+    let target = Path::new("extraPlaceables").join("planET/bga.i3d");
+    assert_eq!(plan.external.get(&target), Some(&Path::new("placeables").join("planET/bga.i3d")));
+    assert!(plan.jobs[&target][0].kind == Kind::Building);
+    assert_eq!((plan.jobs.len(), plan.errors.len()), (1, 1), "{:?}", plan.errors);
+    Ok(())
+}
+
 /// Converts one unpacked mod: `BETTER_GE_FS22_MAP=folder BETTER_GE_OUT=new folder`.
 /// `BETTER_GE_REMOVE="rye mustard"` chooses "None" for these plants, as the user can in the list.
 #[test]

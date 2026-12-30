@@ -187,3 +187,17 @@ fn meadow_is_the_american_one_on_every_map() {
     assert_eq!(foliage::standard("$data/foliage/meadow/meadowEU/meadow.xml".into()), "$data/foliage/meadow/meadowUS/meadowUS.xml");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Landersum did not start: the game only finds the farmlands in a layer it keeps at runtime, FS22 needed no such mark.
+#[test]
+fn info_layers_stay_readable_for_the_game() {
+    let (dir, _, p) = small_map("info_layers");
+    let layers = |list: &str| Document::parse(format!(r#"<i3D><Files/><Scene><TerrainTransformGroup><Layers>{list}</Layers></TerrainTransformGroup></Scene></i3D>"#)).unwrap();
+    let mut doc = layers(r#"<InfoLayer name="farmlands" numChannels="8"/><InfoLayer name="soilMap" numChannels="3" runtime="false"/>"#);
+    let from = layers(r#"<InfoLayer name="farmlands" numChannels="8" runtime="true"/>"#);
+    let node = |d: &Document| d.iter_tag("Layers").next().unwrap();
+    let world = terrain_node::World::nodes(node(&doc), node(&from));
+    terrain_node::info_layers(&p, &mut Merge::new(&mut doc, &from), &world, &mut Output::default()).unwrap();
+    assert!(doc.iter_tag("InfoLayer").all(|n| doc.get_raw(n, "runtime") == Some("true")), "{}", doc.write());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

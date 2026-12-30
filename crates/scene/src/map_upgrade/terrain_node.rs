@@ -157,7 +157,7 @@ fn layer_size(name: &str) -> Option<usize> {
     }
 }
 
-fn info_layers(p: &Proposal, m: &mut Merge, world: &World, out: &mut Output) -> Result<()> {
+pub(super) fn info_layers(p: &Proposal, m: &mut Merge, world: &World, out: &mut Output) -> Result<()> {
     let from = m.from;
     let list = |doc: &Document, node: NodeId| {
         doc.children(node).filter(|&n| doc.tag(n) == "InfoLayer").map(|n| (doc.get(n, "name").unwrap_or_default().into_owned(), n)).collect::<Vec<_>>()
@@ -203,6 +203,10 @@ fn info_layers(p: &Proposal, m: &mut Merge, world: &World, out: &mut Output) -> 
         let at = at.unwrap_or_else(|| m.doc.children(world.layers).count());
         m.doc.insert_child(world.layers, at, copy)?;
         out.log.push(t!("Info layer {name} added, empty"));
+    }
+    // The game only finds layers it keeps at runtime. Without the farmlands the map does not start.
+    for (_, node) in list(m.doc, world.layers) {
+        m.doc.set(node, "runtime", "true");
     }
     Ok(())
 }

@@ -138,3 +138,10 @@ Prüfung einer konvertierten Map: `python research/check_converted_map.py <Mod-O
 - Eigene Gebäudetypen werden über `parent` in der modDesc bis zu einem Typ des Spiels verfolgt.
 - `cowHusbandryPasture` hat in FS25 kein `husbandryMilk` (`sdk/xmlDoku/placeableTypes.xml`, verifiziert). Weiden mit
   `<milk>` bekommen deshalb den Mod-Typ `cowHusbandryPastureMilk`.
+
+## Info-Ebenen (Ursache im Spiel-Log vom 30.12.2026, Gegenprobe im Spiel steht aus)
+
+FS25 findet eine `<InfoLayer>` nur mit `runtime="true"`. Landersum hatte `farmlands` ohne diese Angabe: „No info layer
+'farmlands' defined on terrain!“, danach bricht das Laden ab. Der Konverter setzt sie bei allen Ebenen.
+Eigene Gebäudetypen brauchen `className` und `filename="$dataS/…"`, sonst sucht das Spiel das Skript in der Mod.
+Gebäude, deren Modell zum FS22-Grundspiel gehört, bekommen es als Kopie unter `extraPlaceables/`.
