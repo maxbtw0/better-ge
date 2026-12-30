@@ -47,6 +47,17 @@ pub fn run(dir: PathBuf) {
 
 /// Antwort auf eine Nachricht; `None` bei Mitteilungen.
 fn handle(line: &str, dir: &Path) -> Option<Value> {
+    dispatch(line, "better-ge", INSTRUCTIONS, tools, |name, args| tool(name, args, dir))
+}
+
+/// Gemeinsames MCP-Protokoll. Headless führt die Aufrufe direkt im Sitzungsprozess aus.
+pub(crate) fn dispatch(
+    line: &str,
+    server: &str,
+    instructions: &str,
+    list: impl Fn() -> Vec<Value>,
+    call_tool: impl FnOnce(&str, &Value) -> Reply,
+) -> Option<Value> {
     let error = |id: &Value, code: i32, message: &str| Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }));
     let Ok(message) = serde_json::from_str::<Value>(line) else { return error(&Value::Null, -32700, "Parse error") };
     let id = message.get("id")?;
@@ -59,18 +70,22 @@ fn handle(line: &str, dir: &Path) -> Option<Value> {
             json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "better-ge", "title": "Better GE", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": INSTRUCTIONS,
+                "serverInfo": { "name": server, "title": "Better GE", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": instructions,
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": tools() }),
+        "tools/list" => json!({ "tools": list() }),
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or_default();
-            if !tools().iter().any(|t| t["name"] == name) {
+            if !list().iter().any(|t| t["name"] == name) {
                 return error(id, -32602, &format!("Unknown tool: {name}"));
             }
-            tool_result(name, tool(name, &params["arguments"], dir))
+            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            if !args.is_object() {
+                return error(id, -32602, "Expected an arguments object");
+            }
+            tool_result(name, call_tool(name, &args))
         }
         _ => return error(id, -32601, "Method not found"),
     };

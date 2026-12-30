@@ -7,6 +7,7 @@
 //! `--reloads n`: davor die Map n-mal neu laden und den Speicherverbrauch melden;
 //! `--select name`: Node nach dem Laden auswählen;
 //! `--ui-script datei`: Eingaben abspielen und Bilder speichern, siehe `ui_script`;
+//! `--headless`: CLI oder eigenständiger MCP-Server ohne eframe und GPU, siehe docs/headless.md;
 //! `--mcp`: MCP über stdin/stdout für KI-Programme, reicht Aufrufe an den laufenden Editor weiter, siehe `mcp`;
 //! `--mcp-dir ordner`: anderer Ordner für die Zugangsdaten (Tests); der Editor startet den Server dann unabhängig von den
 //! Einstellungen;
@@ -38,6 +39,7 @@ fn workers() -> &'static rayon::ThreadPool {
 mod actions;
 mod asset_preview;
 mod background;
+mod headless;
 mod app;
 mod app_icon;
 mod bench;
@@ -178,6 +180,14 @@ static BENCH_LOAD_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 
 fn main() -> eframe::Result {
     let started = std::time::Instant::now();
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--headless") {
+        if let Err(e) = headless::run(args) {
+            eprintln!("{}", serde_json::json!({"error":e.to_string()}));
+            std::process::exit(2);
+        }
+        return Ok(());
+    }
     let cli = parse_args(std::env::args().skip(1));
     if cli.mcp {
         mcp::stdio::run(cli.mcp_dir.unwrap_or_else(mcp::default_dir));

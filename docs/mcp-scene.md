@@ -1,5 +1,7 @@
 # Better GE über MCP erkunden
 
+Diese Anleitung gilt für den laufenden Editor. Für den eigenständigen Server mit `--headless --mcp` siehe [Headless-Modus](headless.md).
+
 ## Ein Objekt wiederfinden
 
 `status` liefert für die Auswahl jeweils `node`, `name`, `path` und `stableId`. Die Kennung gilt für die

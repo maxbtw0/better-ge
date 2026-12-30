@@ -86,6 +86,10 @@ Die mitgelieferten Werkzeuge nutzen dieselbe API. Schau dir an, wie sie [Objekte
 
 ### KI-Programme (MCP)
 
+**Ohne Editorfenster** startet `betterGE.exe --headless --mcp --root "D:\Mods"` einen eigenständigen Server für I3Ds, Mod-Ordner und ZIPs. Mit `--write` kann die KI Szenenknoten bearbeiten und das Ergebnis als neue Datei exportieren. Die [Anleitung für Headless-Modus und CLI](docs/headless.md) zeigt die Einrichtung, Werkzeuge und Grenzen.
+
+**Mit geöffnetem Editor**
+
 Claude Code, Claude Desktop und andere Programme mit MCP können über die Python-API an der offenen Map arbeiten. Schalte den Server unter **Einstellungen → Skripte & MCP** ein und kopiere dort den Befehl zum Einrichten. Better GE muss dabei laufen.
 
 > **Achtung:** Die KI kann damit Code in Better GE ausführen, die Map ändern und Dateien im Mod-Ordner überschreiben oder löschen. Lege vorher eine Sicherung an. Jeder Aufruf ist ein Undo-Schritt, Änderungen an Dateien nimmt Strg+Z aber nicht zurück.
