@@ -802,6 +802,8 @@ pub(super) fn materials(
     if shapes.to_bytes()? != raw {
         return Err(t!("Shapes roundtrip is not byte-identical").into());
     }
+    // Some exporters leave subsets behind that point past the end. The game copes, so they stay as they are.
+    let broken = shapes.meshes().filter(|m| m.validate().is_err()).map(|m| m.id).collect::<std::collections::BTreeSet<_>>();
     let mut next = next_id(xml, "Material", "materialId")?;
     let parent = xml.find(xml.root(), "Materials").ok_or(t!("Materials missing"))?;
     let mut created = BTreeMap::new();
@@ -817,6 +819,10 @@ pub(super) fn materials(
         let material = |n| source.get_raw(n, "materialIds").unwrap_or("");
         let ids = i3dxml::id_list(material(nodes[0])).flatten().collect::<Vec<_>>();
         if !ids.iter().any(|k| mats.contains_key(k)) {
+            continue;
+        }
+        if broken.contains(&id) {
+            log.push(t!("Check – shape {id} is already damaged in the original and stays unchanged."));
             continue;
         }
         // The on/off versions of a light can share a mesh but use different
@@ -1009,7 +1015,7 @@ pub(super) fn materials(
     shapes.version = 10;
     let bytes = shapes.to_bytes()?;
     let check = ShapesFile::from_bytes(&bytes)?;
-    for m in check.meshes() {
+    for m in check.meshes().filter(|m| !broken.contains(&m.id)) {
         m.validate()?;
     }
     if check.to_bytes()? != bytes {

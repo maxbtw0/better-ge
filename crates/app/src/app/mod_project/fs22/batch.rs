@@ -7,6 +7,7 @@ mod decisions;
 mod dialog;
 pub(crate) use dialog::Dialog;
 mod loops;
+mod map_scene;
 mod maps;
 mod replacements;
 mod upgrade;
@@ -839,6 +840,8 @@ impl Plan {
                 if kind == Kind::Building {
                     log.extend(collisions(&mut xml, &roles)?);
                 } else if kind == Kind::Map {
+                    map_scene::icons(&mut xml, &paths.data_dir, &mut log)?;
+                    map_scene::water(&mut xml, &paths.data_dir, &mut log)?;
                     maps::collisions(&mut xml, &mut log)?;
                 } else {
                     let mixer = !entries.is_empty() && entries.iter().all(|e|
@@ -954,6 +957,22 @@ impl Plan {
                                     upgrade::color_scales(config, &legacy_colors)?;
                                 }
                             }
+                        }
+                    } else if materials && !shared_binary {
+                        // Gates, signs and fences of a map often borrow the vehicle shader. Trouble with a single
+                        // one must not cost the map.
+                        let (mut scene_xml, mut lines, mut masks) = (xml.clone(), vec![], changes.clone());
+                        let result = compat::alpha_masks(&mut scene_xml, root, scene, &mut masks, &mut lines).and_then(|()| {
+                            vehicle::materials(&mut scene_xml, &binary, &paths.data_dir, &mut generated, &mut vehicle::Slots::default(), true, &mut lines)
+                        });
+                        match result {
+                            Ok(bytes) => {
+                                xml = scene_xml;
+                                changes = masks;
+                                log.extend(lines);
+                                changes.extend(bytes.map(|b| (target.clone(), b)));
+                            }
+                            Err(e) => log.push(t!("Error – vehicle shader materials of the map stay as in FS22: {e}")),
                         }
                     } else if xml.iter_tag("Material").any(|n| {
                         xml.get_raw(n, "customShaderVariation")
@@ -1116,6 +1135,7 @@ impl Plan {
             log.push(String::new());
             log.extend(decisions);
         }
+        map_scene::start_lists(&mut meta, root, &mut changes, &mut log)?;
         cleanup::meadow_types(&mut meta, &known, &pastures)?;
         l10n.finish(&mut meta, &mut changes, &mut log)?;
         changes.insert(

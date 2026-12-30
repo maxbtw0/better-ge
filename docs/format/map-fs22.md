@@ -57,3 +57,28 @@ Zustände mit Namen (`startState`, `endState`). `cellSize`, `objectMask` und `de
 Körper ohne `collisionMask` stießen im FS22 mit allem zusammen. FS25 braucht Gruppe und Maske, der Konverter setzt sie
 für jeden Körper: `STATIC_OBJECT`, `ROAD` (nach Namen), `TREE` (mit `splitType`), `WATER`, `DYNAMIC_OBJECT` und die
 Trigger nach ihren alten Bits.
+
+## Bodentexturen
+
+- **Texturformat (verifiziert, Spiel-Log):** `terrainShader.xml` legt die Texturen aller Layer in je ein `2dArray` für
+  Diffuse und Normal Map. Größe, Kompression und Mip-Stufen müssen deshalb überall gleich sein: Diffuse BC7, Normal Map
+  **BC1** (FS22: BC7), jeweils 1024² mit 9 Stufen. Sonst meldet das Spiel „Texture array layer … doesn't match the image
+  properties of the other layers“, und die Fläche wird schwarz. Behaltene Texturen wandelt `map_upgrade/look.rs` um.
+- **Zuordnung (`suggest.rs`):** Der Name entscheidet über das Material (Wald, Gras, Erde, Kies, Sand, Fels, Pflaster,
+  Asphalt/Beton), danach das Bild: mittlere Farbe und Kontrast der Diffuse in CIELAB. Gleiche Namen reichen nicht:
+  `dirtDark` und `riverMud` des FS22 sind so hell wie `DIRT` des FS25, dessen `DIRTDARK` und `MUD` fast schwarz sind.
+  Texturen anderer Basegame-Maps kommen nur bei deutlich besserem Bild zum Zug. Auch eigene Texturen der Map bekommen
+  einen Vorschlag, „Original behalten“ bleibt wählbar.
+
+## Szene
+
+- **Trigger-Symbole:** FS22-Maps enthalten sie als blaues Mesh mit `markerIcons_diffuse`. FS25 bindet je Symbol
+  `$data/shared/assets/marker/markerIcon*.i3d` als `ReferenceNode` ein (verifiziert in mapEU).
+- **Wasser:** `oceanShader` ohne `<Reflectionmap>`, dafür `<Refractionmap withSSRData="true">`, Werte der Teiche von
+  mapEU, jede Fläche mit `Environment.onCreateWater`. Einzelheiten in [water.md](water.md). Aussehen im Spiel:
+  **Hypothese**.
+- **`vehicleShader` in Maps** (Tore, Schilder, Zäune): wie bei Fahrzeugen, die Farben stehen danach fest im Material.
+- **modDesc:** `defaultVehicles-`, `defaultHandTools-`, `defaultPlaceables-` und `defaultItemsXMLFilename` sind Pflicht
+  (`MapManager.lua`). Fehlende Listen für Handwerkzeuge und Gegenstände legt der Konverter leer an.
+
+Prüfung einer konvertierten Map: `python research/check_converted_map.py <Mod-Ordner>`.

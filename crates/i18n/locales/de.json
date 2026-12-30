@@ -4948,5 +4948,14 @@
  "… with state": "… mit Status",
  "↑ ↓ history    Tab complete    Shift+Enter new line": "↑ ↓ Verlauf    Tab ergänzen    Umschalt+Enter neue Zeile",
  "Terrain query and refraction in one material are not supported": "Terrainabfrage und Brechung in einem Material werden nicht unterstützt",
- "Scene behind the surface in the vertex shader": "Szene hinter der Fläche im Vertex-Shader"
+ "Scene behind the surface in the vertex shader": "Szene hinter der Fläche im Vertex-Shader",
+ "Texture missing: {}": "Textur fehlt: {}",
+ "Unknown texture format: {}": "Unbekanntes Texturformat: {}",
+ "{count} kept ground textures converted to the texture format of FS25": "{count} behaltene Bodentexturen in das Texturformat des FS25 umgewandelt",
+ "Check – trigger symbol {} has no counterpart in FS25 and stays": "Prüfen – Trigger-Symbol {} hat im FS25 kein Gegenstück und bleibt",
+ "Trigger symbols of FS25 inserted – {list}": "Trigger-Symbole des FS25 eingesetzt – {list}",
+ "Water set up for FS25 – {} materials, {count} surfaces": "Wasser für den FS25 eingerichtet – {} Materialien, {count} Flächen",
+ "modDesc – {attr} added, FS25 does not load the map without it": "modDesc – {attr} ergänzt, ohne das Attribut lädt der FS25 die Map nicht",
+ "Error – vehicle shader materials of the map stay as in FS22: {e}": "Fehler – Materialien der Map mit Fahrzeug-Shader bleiben wie im FS22: {e}",
+ "Check – shape {id} is already damaged in the original and stays unchanged.": "Prüfen – Shape {id} ist schon im Original beschädigt und bleibt unverändert."
 }

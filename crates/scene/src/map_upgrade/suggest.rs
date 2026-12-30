@@ -1,10 +1,12 @@
 //! Automatic suggestions: which FS25 texture and which plant fits.
 
+use super::look::Look;
 use super::{ground, Kind, Proposal, Region, Row, Target};
 use crate::ground_textures::GroundTemplate;
 
-/// Words of the FS22 name and the fitting texture of mapEU, mapUS and mapAS. The first match wins, so special
-/// surfaces come before general ones. All words of an entry must occur.
+/// Words of the FS22 name and the texture of mapEU, mapUS and mapAS that is named alike. The first match wins, so
+/// special surfaces come before general ones. All words of an entry must occur. [`ground`] prefers this texture as long
+/// as it looks similar.
 const GROUND: &[(&[&str], [&str; 3])] = &[
     (&["asphalt", "rough"], ["TARMACDIRT", "ASPHALT_CRACKS", "ASPHALT_CRACKS"]),
     (&["asphalt", "crack"], ["TARMACDIRT", "ASPHALT_CRACKS", "ASPHALT_CRACKS"]),
@@ -53,34 +55,98 @@ pub(super) fn region(layers: &[ground::OldLayer]) -> Region {
     if count("/mapUS/") > count("/mapFR/") + count("/mapAlpine/") + count("/mapDE/") { Region::America } else { Region::Europe }
 }
 
-/// Texture whose material and color come closest, for names that say nothing.
-fn nearest(templates: &[GroundTemplate], region: Region, attributes: &str) -> Option<usize> {
-    let parse = |s: &str| s.split_whitespace().filter_map(|v| v.parse::<f32>().ok()).collect::<Vec<_>>();
-    let old = parse(attributes);
-    if old.len() < 5 {
-        return None;
+/// What a ground is made of. Names of both games fall into the same groups.
+const MATERIALS: &[(&str, u16)] = &[
+    ("forest", FOREST), ("needle", FOREST), ("leaves", FOREST), ("leaf", FOREST), ("root", FOREST), ("moss", FOREST),
+    ("grass", GRASS), ("meadow", GRASS),
+    ("dirt", SOIL), ("mud", SOIL), ("soil", SOIL), ("puddle", SOIL),
+    ("gravel", GRAVEL), ("pebble", GRAVEL), ("riverbed", GRAVEL),
+    ("sand", SAND), ("beach", SAND),
+    ("rock", ROCK), ("stone", ROCK), ("cliff", ROCK),
+    ("tile", TILES), ("brick", TILES), ("cobble", TILES), ("paving", TILES), ("pavement", TILES), ("plates", TILES),
+    ("asphalt", SMOOTH), ("tarmac", SMOOTH), ("concrete", SMOOTH), ("cement", SMOOTH),
+    ("wet", WET),
+];
+const FOREST: u16 = 1;
+const GRASS: u16 = 2;
+const SOIL: u16 = 4;
+const GRAVEL: u16 = 8;
+const SAND: u16 = 16;
+const ROCK: u16 = 32;
+const TILES: u16 = 64;
+const SMOOTH: u16 = 128;
+const WET: u16 = 256;
+
+fn materials(name: &str) -> u16 {
+    let name = name.to_ascii_lowercase();
+    let mut set = MATERIALS.iter().filter(|(word, _)| name.contains(word)).fold(0, |set, (_, m)| set | m);
+    // Pavements are named after what they are made of: cobblestone, concreteTiles, rockFloorTiles.
+    if set & TILES != 0 {
+        set = TILES | set & GRASS;
     }
-    let distance = |t: &GroundTemplate| {
-        let new = parse(&t.layers[0].attrs.iter().find(|a| a.0 == "attributes")?.1);
-        // color, softness, material: another material (sound, driving) weighs more than any color
-        (new.len() >= 5).then(|| (0..3).map(|k| (old[k] - new[k]).abs()).sum::<f32>() + if old[4] == new[4] { 0.0 } else { 10.0 })
-    };
-    (0..templates.len())
-        .filter(|&i| templates[i].source == region.map())
-        .filter_map(|i| Some((i, distance(&templates[i])?)))
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(i, _)| i)
+    set
 }
 
-/// Fitting texture and whether the name was clear.
-pub(super) fn ground(templates: &[GroundTemplate], region: Region, name: &str, attributes: &str) -> (Option<usize>, bool) {
-    let name = name.to_ascii_lowercase();
-    let find = |target: &str| templates.iter().position(|t| t.source == region.map() && t.name == target);
-    let known = GROUND.iter().find(|(words, _)| words.iter().all(|w| name.contains(w)));
-    match known.and_then(|(_, targets)| find(targets[region as usize])) {
-        Some(i) => (Some(i), true),
-        None => (nearest(templates, region, attributes), false),
+/// Fits better than any difference in looks within the same material.
+const OTHER_MATERIAL: f32 = 40.0;
+/// Part of the materials differs: gravelDirt and gravel.
+const PART_MATERIAL: f32 = 5.0;
+/// Textures of other base-game maps only if they are clearly closer.
+const OTHER_MAP: f32 = 8.0;
+/// The name says exactly this texture.
+const SAME_NAME: f32 = 4.0;
+/// Up to here nobody needs to check the suggestion.
+const SURE: f32 = 14.0;
+
+/// A texture to be replaced.
+pub(super) struct Wanted<'a> {
+    pub name: &'a str,
+    pub attributes: &'a str,
+    pub look: Option<Look>,
+}
+
+/// Fitting texture and whether it is a clear case. The name decides on the material, the picture on the texture:
+/// `dirtDark` of FS22 is as bright as `DIRT` of FS25, whose own `DIRTDARK` is almost black.
+pub(super) fn ground(templates: &[GroundTemplate], looks: &[Option<Look>], region: Region, wanted: &Wanted) -> (Option<usize>, bool) {
+    let name = wanted.name.to_ascii_lowercase();
+    let known = GROUND.iter().find(|(words, _)| words.iter().all(|w| name.contains(w))).map(|(_, t)| t[region as usize]);
+    let (own, code) = (materials(&name), material_id(wanted.attributes));
+    let score = |i: usize| {
+        let t = &templates[i];
+        let other = materials(&t.name);
+        let home = t.source == region.map();
+        let mut score = match (wanted.look, looks[i]) {
+            (Some(a), Some(b)) => a.distance(&b),
+            // Without a picture only the names count.
+            _ => SURE,
+        };
+        if own == 0 {
+            // The name says nothing, but sound and driving behavior tell what it is.
+            let id = t.layers[0].attrs.iter().find(|a| a.0 == "attributes").and_then(|a| material_id(&a.1));
+            score += if code.is_some() && code == id { 0.0 } else { PART_MATERIAL * 2.0 };
+        } else if own & other == 0 {
+            score += OTHER_MATERIAL;
+        } else if own != other {
+            score += PART_MATERIAL * (own ^ other).count_ones() as f32;
+        }
+        if home && known == Some(t.name.as_str()) {
+            score -= SAME_NAME;
+        }
+        if !home {
+            score += OTHER_MAP;
+        }
+        score
+    };
+    let best = (0..templates.len()).map(|i| (i, score(i))).min_by(|a, b| a.1.total_cmp(&b.1));
+    match best {
+        Some((i, score)) => (Some(i), own != 0 && score <= SURE),
+        None => (None, false),
     }
+}
+
+/// `materialId` in the attributes of a layer: color (3), softness, material, driving cost.
+fn material_id(attributes: &str) -> Option<u32> {
+    attributes.split_whitespace().nth(4)?.parse().ok()
 }
 
 impl Proposal {
@@ -119,17 +185,17 @@ impl Proposal {
         }
         for (name, members) in groups {
             let first = &self.layers[members[0]];
-            let (found, sure) = ground(&self.grounds, self.region, &name, &first.attributes);
-            // Textures the author made for this map are part of its look.
-            let own = members.iter().all(|&i| !self.layers[i].diffuse.starts_with('$'));
-            let target = found.filter(|_| !own).map_or(Target::Keep, Target::Template);
+            let look = Look::mean(&members.iter().filter_map(|&i| self.layers[i].look).collect::<Vec<_>>());
+            let wanted = Wanted { name: &name, attributes: &first.attributes, look };
+            let (found, sure) = ground(&self.grounds, &self.looks, self.region, &wanted);
+            let target = found.map_or(Target::Keep, Target::Template);
             rows.push(Row {
                 kind: Kind::Ground,
                 name,
                 share: members.iter().map(|&i| self.layers[i].share).sum(),
                 suggested: target,
                 target,
-                sure: own || sure,
+                sure,
                 preview: Some(self.source.resolve(&self.source.base(), &first.diffuse)).filter(|p| p.exists() || p.with_extension("dds").exists()),
                 members,
             });
@@ -153,5 +219,48 @@ impl Proposal {
             });
         }
         self.rows = rows;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ground_textures::NewLayer;
+
+    #[test]
+    fn material_by_name_texture_by_look() {
+        let color = |c: [u8; 3]| Look::of(&[c[0], c[1], c[2], 255].repeat(4));
+        // Mean colors of the textures of mapEU and mapUS.
+        let list = [
+            ("DIRT", "mapEU", [103, 88, 75]),
+            ("DIRTDARK", "mapEU", [64, 55, 48]),
+            ("FORESTMOSSGROUND", "mapEU", [98, 88, 71]),
+            ("GRASS", "mapEU", [87, 90, 49]),
+            ("GRASSDRY", "mapEU", [104, 96, 63]),
+            ("SIDEWALKTILES", "mapEU", [130, 122, 115]),
+            ("sandWet01", "mapEU", [130, 124, 114]),
+            ("SAND", "mapEU", [130, 124, 114]),
+            ("DIRT", "mapUS", [103, 88, 75]),
+        ];
+        let templates = list
+            .iter()
+            .map(|(name, source, _)| GroundTemplate { source: source.to_string(), name: name.to_string(), noise_frequency: 2.0, layers: vec![NewLayer::default()] })
+            .collect::<Vec<_>>();
+        let looks = list.iter().map(|l| color(l.2)).collect::<Vec<_>>();
+        let find = |name: &str, c: [u8; 3]| {
+            let (found, sure) = ground(&templates, &looks, Region::Europe, &Wanted { name, attributes: "", look: color(c) });
+            let i = found.unwrap();
+            (list[i].0, list[i].1, sure)
+        };
+        assert_eq!(find("dirtDark", [101, 86, 66]), ("DIRT", "mapEU", true));
+        assert_eq!(find("dirtDark", [66, 56, 48]), ("DIRTDARK", "mapEU", true));
+        assert_eq!(find("grassDirt", [96, 102, 56]), ("GRASS", "mapEU", true));
+        // Own texture of the map.
+        assert_eq!(find("forestGround", [90, 76, 46]).0, "FORESTMOSSGROUND");
+        // Same color, another material.
+        assert_eq!(find("cobblestone", [130, 124, 114]).0, "SIDEWALKTILES");
+        assert_eq!(find("beachSandDry", [130, 124, 114]).0, "SAND");
+        // Nothing in the name: the picture decides, the user should check.
+        assert_eq!(find("layer7", [87, 90, 49]), ("GRASS", "mapEU", false));
     }
 }

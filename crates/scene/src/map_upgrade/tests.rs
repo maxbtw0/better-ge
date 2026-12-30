@@ -21,7 +21,10 @@ fn converts_a_real_map() {
     let source = sample().expect("BETTER_GE_FS22_MAP and BETTER_GE_FS22");
     let mut doc = Document::load(source.root.join(&source.scene)).unwrap();
     let t = std::time::Instant::now();
-    let p = Proposal::new(source, &doc).unwrap().unwrap();
+    let mut p = Proposal::new(source, &doc).unwrap().unwrap();
+    if std::env::var_os("BETTER_GE_KEEP").is_some() {
+        p.rows.iter_mut().filter(|r| r.kind == Kind::Ground).for_each(|r| r.target = Target::Keep);
+    }
     println!("proposal {:?}, region {:?}", t.elapsed(), p.region());
     for r in &p.rows {
         println!("{:?} {:<22} {:>7.3} % {} {} {:?}", r.kind, r.name, r.share * 100.0, if r.sure { " " } else { "?" }, p.target_name(r, r.target), p.lost_states(r));

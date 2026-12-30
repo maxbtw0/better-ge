@@ -15,6 +15,7 @@
 mod configs;
 mod foliage;
 mod ground;
+mod look;
 mod suggest;
 mod terrain_node;
 #[cfg(test)]
@@ -24,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use i3dxml::{Document, NodeId};
+use rayon::prelude::*;
 
 use crate::foliage_edit::FoliageTemplate;
 use crate::ground_textures::GroundTemplate;
@@ -133,6 +135,8 @@ pub struct Proposal {
     region: Region,
     pub rows: Vec<Row>,
     pub grounds: Vec<GroundTemplate>,
+    /// Pictures of [`Proposal::grounds`].
+    looks: Vec<Option<look::Look>>,
     pub plants: Vec<FoliageTemplate>,
     layers: Vec<ground::OldLayer>,
     old_plants: Vec<foliage::OldPlant>,
@@ -171,10 +175,12 @@ impl Proposal {
         let grounds = crate::ground_textures::basegame_catalog(&source.paths.data_dir)
             .into_iter()
             .filter(|t| t.layers.iter().all(|l| l.diffuse.is_some() && !l.attrs.is_empty()))
-            .collect();
+            .collect::<Vec<GroundTemplate>>();
+        let picture = |f: &Option<String>| look::Look::load(&source.resolve(Path::new(""), f.as_deref()?));
+        let looks = grounds.par_iter().map(|t| look::Look::mean(&t.layers.iter().filter_map(|l| picture(&l.diffuse)).collect::<Vec<_>>())).collect();
         let plants = foliage::templates(&source.paths.data_dir);
         let region = suggest::region(&layers);
-        let mut out = Proposal { source, region, rows: vec![], grounds, plants, layers, old_plants };
+        let mut out = Proposal { source, region, rows: vec![], grounds, looks, plants, layers, old_plants };
         out.suggest();
         Ok(Some(out))
     }
