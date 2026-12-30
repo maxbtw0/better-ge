@@ -11,7 +11,6 @@ Was heute schon geht und wo es noch hakt, steht in der [README](README.md).
 
 ### Fahrzeuge und Gebäude
 - Füllstände im Fahrzeug simulieren
-- Verbindungsringe zwischen Zwillingsrädern in Config-Vorschau und Shop-Bild
 - Sounds im Placeable Toolkit anhören
 
 ### Maps

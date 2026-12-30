@@ -86,22 +86,32 @@ Gemessen mit `ge.renderIcon` an Originalbildern des Basegames, auf den deckenden
   Die Dateien heißen beispielsweise `store_plow_001.dds` bis `store_plow_030.dds`. Abbrechen lässt bereits
   geschriebene Bilder stehen. Jedes Bild wird separat eingepasst, die Größe kann beim Drehen variieren.
 
-## Fenster → Fahrzeug → Config-Preview
+## Fenster → Fahrzeug → Config-Vorschau
 
 1. Fahrzeug-I3D öffnen. Die passende Shop-XML wird aus den Einträgen des Projekts ausgewählt. Fehlt der
    Shop-Eintrag, lässt sich die zur offenen I3D gehörende Datei über „Fahrzeug-XML wählen …“ laden.
-2. Variante pro Gruppe mit den Pfeilen durchgehen oder direkt auswählen. Die Reihenfolge folgt dem Shop im Spiel:
-   Motor, Bereifung, Reifenhersteller, Reifenmodell, übrige Ausstattung, unten die Farben. Gruppen mit nur einer
-   Variante und solche, die das Spiel nicht anbietet (z. B. Verbrauch, Lenkung), fehlen. Das Fenster zeigt Namen,
-   sofern vorhanden Aufpreise und im Tooltip den XML-Gruppennamen. „Standard“ setzt die Auswahl für diese XML zurück.
-3. **„Live-Vorschau am Modell“** (Haken oben) zeigt die Auswahl direkt im Viewport: Sichtbarkeiten, Klappstellung, Lack,
-   Räder und Anbauteile. Räder folgen ihrem Node, ein Klick auf ein Rad wählt ihn aus. Ohne Haken, mit geschlossenem
-   Fenster oder sobald eine andere Vorschau (Animation, Placeable Toolkit) startet, gilt wieder der Stand der I3D.
-   I3D, XML und Rückgängig-Verlauf bleiben unberührt.
+2. Variante pro Gruppe mit den Pfeilen durchgehen oder direkt auswählen. Die Gruppen folgen der Reihenfolge im Shop.
+   Bei Reifen aus dem Radkatalog wählst du den Hersteller, der Editor verwendet dessen erstes passendes Modell.
+   Das Fenster zeigt die Bezeichnungen aus der Fahrzeug-XML, aufgelöste Mod-Texte und bekannte Spieltexte. Für
+   unbekannte Textschlüssel zeigt es einen lesbaren Namen aus dem Schlüssel an. Aufpreise stehen bei der Variante,
+   sofern die XML sie angibt. Im Tooltip steht der XML-Gruppenname. „Standard“ setzt die Auswahl für diese XML zurück.
+3. Eine neue Variante schaltet **„Live-Vorschau am Modell“** ein. Der Viewport zeigt Sichtbarkeiten, Klappstellung,
+   Lack, Räder und Anbauteile. Räder folgen ihrem Node, ein Klick auf ein Rad wählt ihn aus. Über den Haken oben
+   schaltest du auf den Bearbeitungsstand der offenen I3D zurück. Beim Schließen des Fensters oder Start
+   einer anderen Vorschau (Animation, Placeable Toolkit) endet die Live-Vorschau ebenfalls. Die Variantenwahl dient
+   nur der Anzeige und dem Bildexport.
 4. „In Icons öffnen“ zeichnet dieselbe Auswahl als Shop-Bild aus den gespeicherten Dateien. Einstellungen gelten pro
    XML bis zum Dokumentwechsel. Bei einem Stapel zählt für jede XML die zuletzt gewählte Variante, sonst die Vorgabe.
 
-Python: `ge.setConfigPreview(enabled=True, xml=None, configs={"wheelConfiguration": 2}, colors={"rimColorConfiguration": (0.5, 0, 0)}, brand="TRELLEBORG", tire="TM900", fold=0.5, pipe=1)`.
+Mit Python lässt sich die Vorschau über `ge.setConfigPreview` steuern. Die Variantennummern in `configs` beginnen
+bei 1. `colors` nimmt pro Farbgruppe einen Vorlagennamen oder drei lineare RGB-Werte zwischen 0 und 1 entgegen.
+Über `brand` und `tire` lässt sich das Reifenmodell festlegen, sofern die Bereifung ein frei wählbares Modell unterstützt.
+
+```python
+import betterGE as ge
+
+ge.setConfigPreview(configs={"wheelConfiguration": 2}, colors={"rimColorConfiguration": (0.5, 0, 0)})
+```
 
 Beide Wege verwenden `vehicle::Config` und denselben `vehicle::Plan`: Der Icon-Export baut ihn mit `vehicle::assemble` in
 eine eigene Szene ein, die Live-Vorschau (`vehicle::live`) legt ihn nur über die Anzeige. **Verifiziert im Renderer** mit
@@ -127,6 +137,11 @@ Regel eine Hypothese.
   und die Schriftzüge 720 bis 728 je Motor.
 - Farbgruppen (`baseColor`, `designColor`, `rimColor`) lackieren die Slots ihrer `<material>`-Elemente mit der gewählten
   Farbe. Felgen und Naben folgen `rimMaterial`, `hubMaterial` usw. unter `<wheels>`. Durch Modultests abgedeckt.
+- Hinter den Farbvarianten aus der XML folgen 34 Standardfarben aus den Vorlagen des Grundspiels, auch ohne
+  `useDefaultColors`. Über „Eigene Farbe“ oder den Farbwähler daneben lässt sich der Farbton frei einstellen.
+- Zwillingsräder (`additionalWheel`) und Radgewichte erscheinen in der Vorschau und im Shop-Bild. Wenn die Rad-XML
+  einen `connector` definiert, wird auch das Verbindungsstück geladen. Der Modultest `twin_wheels_are_joined_by_a_connector`
+  prüft Position und Abmessungen an einem synthetischen Zwillingsrad.
 - Reifen (**Hypothese**, die Auswahlregel des Spiels liegt nicht offen): Zur Wahl stehen Modelle der `tireCategories`, die
   alle `dimensions` haben. `tireCombination` schränkt nur den genannten Hersteller ein, `names="-"` sperrt ihn. Hat kein
   Modell eines Herstellers alle Größen, ergänzen andere Modelle die fehlenden. `numDynamicConfigurations` wird nicht
@@ -135,7 +150,7 @@ Regel eine Hypothese.
 
 ### Klappstellungen
 
-In der Config-Preview und bei „Aus Shop-XML laden“ im Icon-Fenster erscheint die Gruppe „Klappstellungen“,
+In der Config-Vorschau und bei „Aus Shop-XML laden“ im Icon-Fenster erscheint die Gruppe „Klappstellungen“,
 sobald die gewählte Variante eine Klappanimation oder ein bewegliches Rohr hat. 0 % entspricht der
 Transportstellung, 100 % der Arbeitsstellung. Gerät und Rohr sind getrennt regelbar. Bei automatisch
 schwenkenden Rohren lässt sich die Richtung innerhalb der XML-Grenzen einstellen. Die Vorschau beginnt
@@ -150,9 +165,7 @@ Spielphysik und führt keine Lua-Skripte aus.
 
 ### Grenzen der Vorschau
 
-Zwillingsräder (`additionalWheel`) und Radgewichte werden gezeigt, die Verbindungsringe dazwischen (`connector`) nicht. Die
-Standardfarben des Spiels (`useDefaultColors`) stehen nur im Spielcode und fehlen in der Auswahl. Vorlagen, die ein Mod
-selbst mitbringt, kennt die Vorschau nicht.
+Materialvorlagen, die nur ein Mod mitbringt, liegen außerhalb der Vorlagenbibliothek der Vorschau.
 
 Die Standardauswahl ist eine Annäherung (Hypothese). Pro Gruppe gilt `isDefault="true"`, sonst die erste
 Variante. Der Editor wertet Sichtbarkeiten aus `objectChange` aus. Bei Rädern verwendet er die angegebene Datei

@@ -98,7 +98,7 @@ Jedes (Unter-)Menü hat unten „Menü abtrennen“.
   Mod-Daten, Icons, Log, Python-Konsole, Script Editor
 - Map ▸ Field Toolkit, Road Toolkit, Terrain Brushes, Prozedurale Platzierung, Ground Textures,
   Foliage Layers, Umgebung, Map-Prüfung, Placeables der Map
-- Fahrzeug ▸ Config-Preview
+- Fahrzeug ▸ [Config-Vorschau](format/icons.md#fenster--fahrzeug--config-vorschau)
 - Gebäude ▸ Placeable Toolkit, Placeables der Map
 - Workspace: Map, Fahrzeug, eigene Layouts (Rechtsklick → Löschen)
 - Aktuelles Layout speichern unter…, Layout zurücksetzen, Alle OS-Fenster andocken

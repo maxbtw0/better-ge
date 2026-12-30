@@ -39,9 +39,9 @@ Nachmessen kannst du mit [`scripts/bench_load.py`](scripts/bench_load.py).
 
 ### Fahrzeuge so sehen, wie der Shop sie zeigt
 
-In der I3D eines Traktors fehlen die Räder, weil das Spiel sie erst aus der Konfiguration ergänzt. Die **Config-Vorschau** setzt sie direkt ans offene Modell. Reifen, Felgenfarbe und Ausstattung wechselst du per Klick, I3D und XML bleiben dabei unverändert.
+Das Spiel ergänzt viele Traktorräder erst aus der Fahrzeugkonfiguration. Unter **Fenster → Fahrzeug → Config-Vorschau** siehst du diese Räder samt Verbindungsringen bei Zwillingsreifen direkt am offenen Modell. Sobald du eine Variante wählst, schaltet sich die Live-Vorschau ein. Die Liste verwendet die Bezeichnungen aus dem Mod und hinterlegte Spieltexte. Bei den Farbgruppen kannst du eine Standardfarbe wählen oder eine eigene mischen.
 
-Aus derselben Einstellung rendert Better GE das **Shop-Bild** mit transparentem Hintergrund, auch als Serie über mehrere Fahrzeuge oder als 360°-Ansicht.
+Mit **In Icons öffnen** übernimmst du die Auswahl für ein **Shop-Bild** mit transparentem Hintergrund. Better GE kann auch Shop-Bilder für mehrere Einträge oder eine 360°-Serie rendern. [Anleitung zur Config-Vorschau und zum Export](docs/format/icons.md#fenster--fahrzeug--config-vorschau)
 
 ![Das Fenster „Icons“ mit dem fertigen Shop-Bild des Fendt 700 Vario auf transparentem Hintergrund.](docs/images/shop-bild.png)
 
