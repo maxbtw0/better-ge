@@ -365,7 +365,7 @@ pub fn build(width: u32, height: u32, mips: u32, fourcc: &[u8; 4], dxgi: Option<
     put(&mut h, 76, 32);
     put(&mut h, 80, DDPF_FOURCC);
     h[84..88].copy_from_slice(fourcc);
-    put(&mut h, 108, 0x1000);
+    put(&mut h, 108, if mips > 1 { 0x40_1000 } else { 0x1000 });
     if let Some(d) = dxgi {
         let mut x = vec![0u8; DX10_LEN];
         x[0..4].copy_from_slice(&d.to_le_bytes());

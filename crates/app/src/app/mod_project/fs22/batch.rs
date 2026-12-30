@@ -1,5 +1,6 @@
 use super::*;
 
+mod arrays;
 mod catalog;
 mod compat;
 mod dependencies;
@@ -7,6 +8,7 @@ mod decisions;
 mod dialog;
 pub(crate) use dialog::Dialog;
 mod loops;
+mod map_scene;
 mod maps;
 mod replacements;
 mod upgrade;
@@ -202,18 +204,23 @@ impl Plan {
                         .and_then(|&n| source.text(n))
                     {
                         let name = i3dxml::unescape(name.trim());
-                        // Local store XML with an FS22 base-game vehicle scene. Its node
+                        // Local store XML with a scene of the FS22 base game. Its node
                         // paths and materials describe the FS22 scene, even if FS25 has one
                         // with the same name. Both the scene and its binary are read from
                         // LS22, never written there.
-                        if kind == Kind::Vehicle && parent == file {
-                            if let Some(rel) = name.strip_prefix("$data/vehicles/") {
-                                let src = Path::new("vehicles").join(rel);
+                        let folders = match kind {
+                            Kind::Vehicle => Some(("vehicles", "extraVehicles")),
+                            Kind::Building => Some(("placeables", "extraPlaceables")),
+                            Kind::Map => None,
+                        };
+                        if let Some((from, to)) = folders.filter(|_| parent == file) {
+                            if let Some(rel) = name.strip_prefix(&format!("$data/{from}/")) {
+                                let src = Path::new(from).join(rel);
                                 if !super::is_plain_path(rel)
                                 {
-                                    return Err(t!("Invalid external vehicle path").into());
+                                    return Err(t!("Invalid path of the external scene").into());
                                 }
-                                let target = Path::new("extraVehicles").join(rel);
+                                let target = Path::new(to).join(rel);
                                 if root.join(&target).exists() {
                                     return Err(t!("Target of the external scene is already taken").into());
                                 }
@@ -439,6 +446,7 @@ impl Plan {
         }
         log.extend(self.dependency_lines());
         let mut pastures = BTreeSet::new();
+        let mut milk_pasture = false;
         if let Some(group) = meta.find(meta.root(), "l10n") {
             let mut keys = BTreeSet::new();
             for n in meta.children(group).collect::<Vec<_>>() {
@@ -494,7 +502,7 @@ impl Plan {
         {
             let config = read(&root.join(&entry.path))?;
             for n in config.iter_tag("dynamicallyLoadedPart") {
-                if let Some(name) = config.get_raw(n, "filename").filter(|s| s.starts_with("$data/maps/textures/shared/props/")) {
+                if let Some(name) = config.get_raw(n, "filename").filter(|s| s.starts_with("$data/maps/textures/shared/props/") || s.starts_with("$data/placeables/")) {
                     props.entry(name.to_owned()).or_default().insert(config.get_raw(n, "node").unwrap_or("").to_owned());
                 }
                 if let Some(name) = config
@@ -773,10 +781,11 @@ impl Plan {
                             shared.apply(&mut config);
                             placeable::markers(&mut config, paths)?;
                             placeable::simplify_fences(&mut config, &mut log)?;
+                            placeable::pallet_shop(&mut config, paths, &mut log)?;
                             resolver.apply(&mut config,&mut log)?;
                             dependencies::building(&mut config,&meta,&mut l10n,old)?;
                             l10n.shop_name(&mut config, &paths.data_dir, &mut log);
-                            vehicle_xml::renamed_sounds(&mut config,&paths.data_dir,old,&mut log);
+                            vehicle_xml::renamed_sounds(&mut config,&paths.data_dir,old,&mut extras,&mut log);
                             let nav = external_navigation(&config, root, paths)?;
                             if let Some(n) = &nav {
                                 remaining.remove(n);
@@ -839,6 +848,10 @@ impl Plan {
                 if kind == Kind::Building {
                     log.extend(collisions(&mut xml, &roles)?);
                 } else if kind == Kind::Map {
+                    map_scene::icons(&mut xml, &paths.data_dir, &mut log)?;
+                    map_scene::water(&mut xml, &paths.data_dir, &mut log)?;
+                    map_scene::foliage(&mut xml, &mut log);
+                    map_scene::separators(&mut xml);
                     maps::collisions(&mut xml, &mut log)?;
                 } else {
                     let mixer = !entries.is_empty() && entries.iter().all(|e|
@@ -858,8 +871,8 @@ impl Plan {
                     let folder = folder.to_string_lossy().replace('\\', "/");
                     for n in xml.iter_tag("File").collect::<Vec<_>>() {
                         let name = xml.get(n, "filename").map(|v| v.replace('\\', "/"));
-                        if let Some(name) = name.filter(|v| !v.starts_with('$') && super::is_plain_path(v)) {
-                            xml.set(n, "filename", &format!("$data/{folder}/{name}"));
+                        if let Some(name) = name.filter(|v| !v.starts_with('$')).and_then(|v| below(&folder, &v)) {
+                            xml.set(n, "filename", &format!("$data/{name}"));
                         }
                     }
                 }
@@ -955,11 +968,35 @@ impl Plan {
                                 }
                             }
                         }
+                    } else if materials && !shared_binary {
+                        // Gates, signs and fences of a map often borrow the vehicle shader. Trouble with a single
+                        // one must not cost the map.
+                        let (mut scene_xml, mut lines, mut masks) = (xml.clone(), vec![], changes.clone());
+                        let result = compat::alpha_masks(&mut scene_xml, root, scene, &mut masks, &mut lines).and_then(|()| {
+                            vehicle::materials(&mut scene_xml, &binary, &paths.data_dir, &mut generated, &mut vehicle::Slots::default(), true, &mut lines)
+                        });
+                        match result {
+                            Ok(bytes) => {
+                                xml = scene_xml;
+                                changes = masks;
+                                log.extend(lines);
+                                changes.extend(bytes.map(|b| (target.clone(), b)));
+                            }
+                            Err(e) => log.push(t!("Error – vehicle shader materials of the map stay as in FS22: {e}")),
+                        }
                     } else if xml.iter_tag("Material").any(|n| {
                         xml.get_raw(n, "customShaderVariation")
                             .is_some_and(|s| s.contains("colorMask"))
                     }) {
                         log.push(t!("Check – ColorMat materials unchanged.").into());
+                    }
+                    if arrays::any(&xml) {
+                        if shared_binary {
+                            return Err(t!("Shared shapes file with several changes").into());
+                        }
+                        let current = changes.get(&target).cloned().map_or_else(|| fs::read(&binary), Ok)?;
+                        let bytes = arrays::flatten(&mut xml, scene, &current, &source_root, path.parent().unwrap(), old, &mut changes, &mut log)?;
+                        changes.insert(target.clone(), bytes);
                     }
                     if kind == Kind::Building && !shared_binary {
                         let current = changes.get(&target).cloned().map_or_else(|| fs::read(&binary), Ok)?;
@@ -1064,6 +1101,7 @@ impl Plan {
                     }
                 }
                 for (entry, config, before) in configs {
+                    milk_pasture |= config.get_raw(config.root(), "type") == Some(placeable::MILK_PASTURE);
                     if config.write() != before {
                         log.push(t!("XML adjusted – {}", entry.path.display()));
                         changes.insert(entry.path.clone(), config.to_bytes()?);
@@ -1104,7 +1142,7 @@ impl Plan {
             }
         }
         for (path, bytes) in resolver.copies {
-            if extras.contains_key(&path) && path.starts_with("extraTextures") {
+            if extras.contains_key(&path) && (path.starts_with("extraTextures") || path.starts_with("extraSounds")) {
                 continue;
             }
             if changes.insert(path.clone(), bytes).is_some() || extras.contains_key(&path) {
@@ -1116,7 +1154,15 @@ impl Plan {
             log.push(String::new());
             log.extend(decisions);
         }
+        // Goods of the crops the user did not want, unless another map of the mod still has them.
+        let gone = proposals.values().map(|p| p.removed_goods()).reduce(|a, b| &a & &b).unwrap_or_default();
+        cleanup::removed_goods(&gone, root, &self.desc, &skip, &mut changes, &mut log)?;
+        map_scene::start_lists(&mut meta, root, &mut changes, &mut log)?;
+        map_scene::barn_fences(&meta, root, paths, &mut changes, &mut log)?;
         cleanup::meadow_types(&mut meta, &known, &pastures)?;
+        if milk_pasture {
+            cleanup::milk_pasture(&mut meta)?;
+        }
         l10n.finish(&mut meta, &mut changes, &mut log)?;
         changes.insert(
             self.desc.strip_prefix(root)?.to_owned(),
@@ -1201,6 +1247,28 @@ impl Plan {
         }
         Ok(report)
     }
+}
+
+#[test]
+fn paths_of_shared_models() {
+    let folder = "placeables/lizard/productionPoints/bakeryEU";
+    assert_eq!(below(folder, "../../../../maps/a.png").as_deref(), Some("maps/a.png"));
+    assert_eq!(below(folder, "a.png").unwrap(), format!("{folder}/a.png"));
+    assert_eq!(below("a", "../../b.png"), None);
+}
+
+/// `name` as seen from `folder`, `None` if it leaves the data folder.
+fn below(folder: &str, name: &str) -> Option<String> {
+    let mut parts = folder.split('/').filter(|p| !p.is_empty()).collect::<Vec<_>>();
+    for part in name.split('/') {
+        match part {
+            "." | "" => {}
+            ".." => drop(parts.pop()?),
+            p => parts.push(p),
+        }
+    }
+    let path = parts.join("/");
+    super::is_plain_path(&path).then_some(path)
 }
 
 fn copy(src: &Path, target: &Path) -> std::io::Result<()> {

@@ -13,8 +13,10 @@
 //! Notes on the format: `docs/format/map-fs22.md`.
 
 mod configs;
+mod fills;
 mod foliage;
 mod ground;
+mod look;
 mod suggest;
 mod terrain_node;
 #[cfg(test)]
@@ -24,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use i3dxml::{Document, NodeId};
+use rayon::prelude::*;
 
 use crate::foliage_edit::FoliageTemplate;
 use crate::ground_textures::GroundTemplate;
@@ -104,6 +107,8 @@ pub enum Kind {
 pub enum Target {
     /// The FS22 original.
     Keep,
+    /// Nothing: the plant disappears from the map (plants only).
+    Remove,
     /// Index into [`Proposal::grounds`] or [`Proposal::plants`].
     Template(usize),
 }
@@ -133,6 +138,8 @@ pub struct Proposal {
     region: Region,
     pub rows: Vec<Row>,
     pub grounds: Vec<GroundTemplate>,
+    /// Pictures of [`Proposal::grounds`].
+    looks: Vec<Option<look::Look>>,
     pub plants: Vec<FoliageTemplate>,
     layers: Vec<ground::OldLayer>,
     old_plants: Vec<foliage::OldPlant>,
@@ -171,10 +178,12 @@ impl Proposal {
         let grounds = crate::ground_textures::basegame_catalog(&source.paths.data_dir)
             .into_iter()
             .filter(|t| t.layers.iter().all(|l| l.diffuse.is_some() && !l.attrs.is_empty()))
-            .collect();
+            .collect::<Vec<GroundTemplate>>();
+        let picture = |f: &Option<String>| look::Look::load(&source.resolve(Path::new(""), f.as_deref()?));
+        let looks = grounds.par_iter().map(|t| look::Look::mean(&t.layers.iter().filter_map(|l| picture(&l.diffuse)).collect::<Vec<_>>())).collect();
         let plants = foliage::templates(&source.paths.data_dir);
         let region = suggest::region(&layers);
-        let mut out = Proposal { source, region, rows: vec![], grounds, plants, layers, old_plants };
+        let mut out = Proposal { source, region, rows: vec![], grounds, looks, plants, layers, old_plants };
         out.suggest();
         Ok(Some(out))
     }
@@ -193,6 +202,7 @@ impl Proposal {
     pub fn preview(&self, row: &Row) -> Option<PathBuf> {
         match row.target {
             Target::Keep => row.preview.clone(),
+            Target::Remove => None,
             Target::Template(i) => match row.kind {
                 Kind::Ground => self.grounds[i].diffuse().map(|d| self.source.resolve(Path::new(""), d)),
                 Kind::Plant => None,
@@ -202,8 +212,7 @@ impl Proposal {
 
     pub fn target_name(&self, row: &Row, target: Target) -> String {
         match target {
-            // A plant of the old game has no files here that could stay.
-            Target::Keep if row.kind == Kind::Plant && !self.old_plants[row.members[0]].local => t!("Remove").into(),
+            Target::Remove => t!("None##plant").into(),
             Target::Keep => t!("Keep original").into(),
             Target::Template(i) => match row.kind {
                 Kind::Ground => format!("{} · {}", self.grounds[i].name, self.grounds[i].source),
@@ -212,7 +221,7 @@ impl Proposal {
         }
     }
 
-    /// Everything a row can become: the original, then the textures of the chosen region, then the rest.
+    /// Everything a row can become: nothing (plants), the original, then the textures of the chosen region, then the rest.
     pub fn choices(&self, row: &Row) -> Vec<Target> {
         let mut list = match row.kind {
             Kind::Ground => (0..self.grounds.len()).collect::<Vec<_>>(),
@@ -221,7 +230,11 @@ impl Proposal {
         if row.kind == Kind::Ground {
             list.sort_by_key(|&i| self.grounds[i].source != self.region.map());
         }
-        std::iter::once(Target::Keep).chain(list.into_iter().map(Target::Template)).collect()
+        let plant = row.kind == Kind::Plant;
+        // A plant of the old game has no files here that could stay.
+        let keep = !plant || self.old_plants[row.members[0]].local;
+        let first = [(plant, Target::Remove), (keep, Target::Keep)];
+        first.into_iter().filter(|f| f.0).map(|f| f.1).chain(list.into_iter().map(Target::Template)).collect()
     }
 
     /// Names of the growth states that occur on the map but do not exist in the chosen plant.
@@ -242,6 +255,12 @@ impl Proposal {
 
     fn kept_plants(&self) -> impl Iterator<Item = &foliage::OldPlant> {
         self.rows.iter().filter(|r| r.kind == Kind::Plant && r.target == Target::Keep).map(|r| &self.old_plants[r.members[0]])
+    }
+
+    /// Goods (in capitals) that disappear together with the crops the user does not want. Goods of FS25 always stay.
+    pub fn removed_goods(&self) -> BTreeSet<String> {
+        let removed = self.rows.iter().filter(|r| r.kind == Kind::Plant && r.target == Target::Remove);
+        configs::goods_of(&self.source, &removed.map(|r| r.name.to_ascii_uppercase()).collect())
     }
 
     /// Rewrites terrain and map configuration. `doc` is the scene of the map.

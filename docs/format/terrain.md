@@ -265,10 +265,27 @@ GRLE 46/46, GDM 20/20 byte-identisch; 4096²-GDM dekodieren ≈ 40 ms, kodieren 
 - `*.terrain.lod.type.cache` 8.388.620 B = 12 B Header + 2048²·2: `lodTypeMap` des terrainShader, Byte 0 =
   Layer-Index (= geditherte Weight-Index-Karte) [V], Byte 1 = LOD-Index (255 = keiner) [H]
 - `*.terrain.nmap.cache` 8.388.608 B = 2048²·2 (Normal Map?) [H]
-- `*.terrain.occluders.cache` – unbekannt
+- `*.terrain.occluders.cache` – entschlüsselt, siehe unten
 GE erzeugt alle drei beim Speichern [GE, T3]. Nach Änderung nur von densityMap_ground: `lod.type` ändert sich lokal
 (97 von 2048 4k-Blöcken), `nmap` und `occluders` identisch → lod.type hängt am Detail-/Bodenlayer, nmap an der Heightmap [H].
-Für unseren Editor: Caches dürfen fehlen bzw. veraltet sein, GE/Spiel erzeugen sie neu [H für das Spiel].
+Für unseren Editor: `lod.type` und `nmap` dürfen fehlen, das Spiel meldet dazu nichts. Ohne `occluders` meldet es
+„Missing terrain occluder cache“ und steht nach „Virtual Texture initialized“ still: Ellerbach 166 s, Maps mit der Datei 0,3 s
+[Spiel-Log, 30.12.2026]. Gegenprobe [V]: Ellerbach mit der Datei aus dem Konverter braucht an der Stelle 0,3 s.
+
+### `*.terrain.occluders.cache` [V: 25 Dateien vollständig gelesen, mapUS byte-genau geschrieben]
+
+Code: `crates/terrain/src/occluders.rs`. Alles little-endian, ohne Auffüllung.
+
+1. Kopf: `u32` Version 3, `u32` Kacheln je Seite N (Kachel = `occPatchSize` − 1 Höhenwerte), `u32` `occNumLODs`.
+2. Netze: `u32` Punktzahl, Punkte (x, y, z) `f32` in Weltkoordinaten, `u32` Indexzahl, Indizes `u16`. Bei
+   `occNumLODs="0"` je Kachel zeilenweise: Gelände, Lückenfüller zur nächsten Zeile (z), zur nächsten Spalte (x), am Rand
+   der Map ohne diese. Zusammen N² + 2·N·(N − 1). Mit einem LOD sind es bei N = 32 9984 Netze, Reihenfolge der Zusatznetze offen.
+3. Zweiter Kopf: N, N, `occNumLODs` + 1.
+4. Je Kachel und LOD der Rand: `u32` Punktzahl, Punkte (x, z, Höhe) ab der Ecke des Geländes, vier `u16`: Punkte an den
+   Ecken (0, 0), (1, 0), (1, 1), (0, 1). Umlauf ab (0, 1) über (0, 0).
+
+Im Basegame liegt das Netz unter dem Gelände (mapEU: 99,6 % der Proben, Median 1,25 m). Unseres liegt immer darunter:
+Zellen von 16 Werten, jeder Punkt so tief wie die tiefste Stelle der Zellen um ihn (Ellerbach: Median 1,6 m).
 
 ## Bearbeiten und Speichern (Terrain-Pinsel, 2026-12-14)
 Plan/Bedienung: `docs/plans/terrain-brushes.md`, Code: `crates/scene/src/terrain_edit.rs`, `crates/scene/src/brush.rs`.

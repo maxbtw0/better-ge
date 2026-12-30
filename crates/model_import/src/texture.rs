@@ -161,11 +161,7 @@ fn encode(img: RgbaImage, max: u32, format: DdsFormat) -> Vec<u8> {
         let bands: Vec<Vec<u8>> = px.par_chunks(w as usize * 4 * 16).map(|b| assets::encode::compress(w, b.len() as u32 / (w * 4), b, format)).collect();
         bands.into_iter().for_each(|b| data.extend(b));
     }
-    let (fourcc, dxgi) = match format {
-        DdsFormat::Bc7 => (b"DX10", Some(98)),
-        DdsFormat::Bc1 => (b"DXT1", None),
-    };
-    assets::dds::build(size.0, size.1, t.mips.len() as u32, fourcc, dxgi, &data)
+    assets::encode::with_mips(size.0, size.1, t.mips.len() as u32, format, &data)
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ use i3dxml::{Document, NodeId};
 use rayon::prelude::*;
 use terrain::{upgrade, Gdm, GdmHeader};
 
+use super::look::{self, Look};
 use super::terrain_node::World;
 use super::{invalid, number, Kind, Merge, Output, Proposal, Result, Source, Target};
 
@@ -17,6 +18,7 @@ pub(super) struct OldLayer {
     pub diffuse: String,
     pub attributes: String,
     pub share: f64,
+    pub look: Option<Look>,
 }
 
 pub(super) fn read(source: &Source, doc: &Document, terrain: NodeId, files: &HashMap<u32, String>) -> Result<Vec<OldLayer>> {
@@ -31,7 +33,8 @@ pub(super) fn read(source: &Source, doc: &Document, terrain: NodeId, files: &Has
         .map(|(name, diffuse, weight, attributes)| {
             let share = terrain::png_io::load_weight(source.resolve(&base, &weight))
                 .map_or(0.0, |g| g.data.iter().map(|&v| v as u64).sum::<u64>() as f64 / (g.data.len() as f64 * 255.0));
-            OldLayer { name, diffuse, attributes, share }
+            let look = Look::load(&source.resolve(&base, &diffuse));
+            OldLayer { name, diffuse, attributes, share, look }
         })
         .collect())
 }
@@ -89,14 +92,16 @@ fn layers(p: &Proposal, m: &mut Merge, world: &World, out: &mut Output) -> Resul
     let nodes = m.doc.children(world.layers).filter(|&n| m.doc.tag(n) == "Layer").collect::<Vec<_>>();
     // Kept textures have no relief of their own. This asphalt is flat (exactly 0.5).
     let flat = p.grounds.iter().find(|t| t.source == "mapUS" && t.name == "ASPHALT").map(|t| t.layers[0].clone());
+    let mut kept = Vec::new();
     for row in p.rows.iter().filter(|r| r.kind == Kind::Ground) {
         for (variant, &member) in row.members.iter().enumerate() {
             let node = nodes[member];
             let (template, textures) = match row.target {
                 Target::Template(i) => (&p.grounds[i], true),
-                Target::Keep => match super::suggest::ground(&p.grounds, p.region, &row.name, &p.layers[member].attributes).0 {
-                    Some(i) => (&p.grounds[i], false),
-                    None => continue,
+                // Behavior (firmness, porosity) of the texture that would replace it.
+                Target::Keep | Target::Remove => match row.suggested {
+                    Target::Template(i) => (&p.grounds[i], false),
+                    Target::Keep | Target::Remove => continue,
                 },
             };
             // Four FS22 variants share the two of FS25, in turns.
@@ -120,6 +125,10 @@ fn layers(p: &Proposal, m: &mut Merge, world: &World, out: &mut Output) -> Resul
                     }
                 }
             }
+            if !textures {
+                kept.push((node, "detailMapId", new.diffuse.clone()));
+                kept.push((node, "normalMapId", new.normal.clone()));
+            }
             let relief = if textures { Some(new) } else { flat.as_ref() };
             if let Some(r) = relief {
                 set_file(m, node, "heightMapId", r.height.as_deref())?;
@@ -130,6 +139,47 @@ fn layers(p: &Proposal, m: &mut Merge, world: &World, out: &mut Output) -> Resul
             Target::Keep => t!("Ground texture {} – FS22 original kept", row.name),
             target => t!("Ground texture {} → {}", row.name, p.target_name(row, target)),
         });
+    }
+    own_textures(p, m, &kept, out)
+}
+
+/// Brings kept textures into the format of the others, see [`look`].
+fn own_textures(p: &Proposal, m: &mut Merge, kept: &[(NodeId, &str, Option<String>)], out: &mut Output) -> Result<()> {
+    let base = p.source.base();
+    let mut jobs = BTreeMap::new();
+    for (node, attr, reference) in kept {
+        let (Some(id), Some(reference)) = (number::<u32>(m.doc, *node, attr), reference) else { continue };
+        if let Some(name) = m.names.get(&id) {
+            jobs.entry(id).or_insert_with(|| (name.clone(), p.source.resolve(Path::new(""), reference)));
+        }
+    }
+    let done = jobs
+        .into_par_iter()
+        .map(|(id, (name, reference))| Ok((id, look::matching(&p.source.resolve(&base, &name), &reference, None)?, name)))
+        .collect::<Result<Vec<_>>>()?;
+    let mut count = 0;
+    for (id, bytes, name) in done {
+        let Some(bytes) = bytes else { continue };
+        // Textures of FS22 move into the mod.
+        let new = match name.strip_prefix("$data/") {
+            Some(rel) => format!("textures/fs22/{}", rel.replace('/', "_")),
+            None => name.clone(),
+        };
+        let new = Path::new(&new).with_extension("dds").to_string_lossy().replace('\\', "/");
+        out.put(&p.source, &base.join(&new), bytes)?;
+        if new != name {
+            let to = m.file(&new)?;
+            for (node, attr, _) in kept {
+                if number::<u32>(m.doc, *node, attr) == Some(id) {
+                    m.doc.set(*node, attr, &to.to_string());
+                    m.dropped.insert(id);
+                }
+            }
+        }
+        count += 1;
+    }
+    if count > 0 {
+        out.log.push(t!("{count} kept ground textures converted to the texture format of FS25"));
     }
     Ok(())
 }

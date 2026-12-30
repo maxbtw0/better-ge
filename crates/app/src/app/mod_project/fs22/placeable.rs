@@ -20,6 +20,51 @@ pub(super) fn resolve(xml: &Document, map: &MapDocument, reference: &str) -> Res
         .ok_or_else(|| t!("I3D reference cannot be resolved: {reference} ({path})").into())
 }
 
+/// FS22 ignored a node name without entry in the mappings. The scene often has exactly one node of that name.
+fn missing_mappings(xml: &mut Document, scene: &Document) -> Result<()> {
+    let Some(mappings) = xml.find(xml.root(), "i3dMappings") else { return Ok(()) };
+    let known = xml.iter_tag("i3dMapping").filter_map(|n| xml.get_raw(n, "id").map(str::to_owned)).collect::<std::collections::BTreeSet<_>>();
+    let wanted = xml
+        .iter()
+        .flat_map(|n| xml.attrs(n))
+        .filter(|(k, v)| (*k == "node" || k.ends_with("Node")) && v.starts_with(|c: char| c.is_ascii_alphabetic()) && !known.contains(*v))
+        .map(|(_, v)| v.to_owned())
+        .collect::<std::collections::BTreeSet<_>>();
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let map = MapDocument::from_document(scene.clone(), None, PathConfig::default());
+    for name in wanted {
+        let mut nodes = scene.iter().filter(|&n| scene.get_raw(n, "nodeId").is_some() && scene.get_raw(n, "name") == Some(name.as_str()));
+        if let (Some(node), None) = (nodes.next(), nodes.next()) {
+            if let Some(path) = map.index_path(node) {
+                add(xml, mappings, "i3dMapping", &[("id", &name), ("node", &path)])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The pallet shop of FS25 stops with an error at goods without a pallet.
+pub(super) fn pallet_shop(xml: &mut Document, paths: &PathConfig, log: &mut Vec<String>) -> Result<()> {
+    let Some(shop) = xml.find(xml.root(), "palletBuyingStation") else { return Ok(()) };
+    let Ok(text) = std::fs::read_to_string(paths.data_dir.join("maps/maps_fillTypes.xml")) else { return Ok(()) };
+    let goods = Document::parse(text.trim_start_matches('\u{feff}'))?;
+    let bare = goods.iter_tag("fillType").filter(|&n| goods.find(n, "pallet").is_none()).filter_map(|n| goods.get_raw(n, "name")).collect::<std::collections::BTreeSet<_>>();
+    let mut gone = vec![];
+    for n in xml.children(shop).filter(|&n| xml.tag(n) == "fillType").collect::<Vec<_>>() {
+        let name = xml.get_raw(n, "name").unwrap_or_default().to_ascii_uppercase();
+        if bare.contains(name.as_str()) {
+            xml.remove(n)?;
+            gone.push(name);
+        }
+    }
+    if !gone.is_empty() {
+        log.push(t!("Check – pallet shop no longer sells {}, FS25 has no pallets for it", gone.join(", ")));
+    }
+    Ok(())
+}
+
 /// References to assets that FS25 split up or moved.
 pub(super) fn markers(xml: &mut Document, paths: &PathConfig) -> Result<()> {
     // In-world trigger markers. Store images are independent.
@@ -36,6 +81,8 @@ pub(super) fn markers(xml: &mut Document, paths: &PathConfig) -> Result<()> {
             (_, Some("ANIMALS")) => "Animals",
             (_, Some("WRENCH")) => "Wrench",
             (_, Some("WATER")) => "Water",
+            (_, Some("BASKET")) => "Shopping",
+            (_, Some("QUESTION_MARK")) => "QuestionMark",
             (_, Some("EXCLAMATION_MARK")) => "ExclamationMark",
             (_, id) => return Err(t!("Unknown trigger symbol: {id:?}").into()),
         };
@@ -58,6 +105,9 @@ pub(super) fn markers(xml: &mut Document, paths: &PathConfig) -> Result<()> {
     Ok(())
 }
 
+/// Pastures of FS25 give no milk. This type of the mod does, see `cleanup::milk_pasture`.
+pub(super) const MILK_PASTURE: &str = "cowHusbandryPastureMilk";
+
 /// FS25 barns have one fence type and gates only as part of a section.
 pub(super) fn simplify_fences(xml: &mut Document, log: &mut Vec<String>) -> Result<()> {
     let Some(fences) = xml.find(xml.root(), "husbandry").and_then(|h| xml.find(h, "fences")) else {
@@ -65,6 +115,11 @@ pub(super) fn simplify_fences(xml: &mut Document, log: &mut Vec<String>) -> Resu
     };
     let mut first: Option<String> = None;
     for n in xml.children(fences).collect::<Vec<_>>() {
+        // Builders of maps turn a fence off by removing its posts.
+        if xml.tag(n) == "fence" && xml.children(n).next().is_none() {
+            xml.remove(n)?;
+            continue;
+        }
         if xml.tag(n) == "gate" {
             xml.remove(n)?;
             log.push(t!("Error – single fence gate at the barn is dropped, FS25 needs start and end nodes for it.").into());
@@ -82,6 +137,9 @@ pub(super) fn simplify_fences(xml: &mut Document, log: &mut Vec<String>) -> Resu
             Some(_) => {}
             None => first = Some(name),
         }
+    }
+    if xml.children(fences).next().is_none() {
+        xml.remove(fences)?;
     }
     Ok(())
 }
@@ -155,6 +213,19 @@ pub(super) fn prepare(
     let map = MapDocument::from_document(scene.clone(), None, paths.clone());
     // Building shaders still target nodes, whereas vehicle paints use material slots.
     let root = xml.root();
+    missing_mappings(xml, scene)?;
+    if xml.get_raw(root, "type").is_some_and(|t| t.starts_with("pdlc_")) && xml.find(root, "palletBuyingStation").is_some() {
+        xml.set(root, "type", "palletBuyingStation");
+    }
+    // FS25 colors have no alpha value.
+    for n in xml.iter_tag("display").collect::<Vec<_>>() {
+        for key in ["color", "hiddenColor"] {
+            let new = xml.get_raw(n, key).map(|v| v.split_whitespace().collect::<Vec<_>>()).filter(|v| v.len() == 4).map(|v| v[..3].join(" "));
+            if let Some(v) = new {
+                xml.set(n, key, &v);
+            }
+        }
+    }
     if xml
         .get_raw(root, "xsi:noNamespaceSchemaLocation")
         .is_some_and(|p| p.ends_with("/placeable.xsd"))
@@ -330,6 +401,8 @@ pub(super) fn prepare(
                 ("palletTrigger", "node" | "triggerNode") | ("sellingPoint", "sellTriggerNode") => {
                     "VEHICLE_TRIGGER"
                 }
+                ("palletBuyingStation", "triggerNode") => "PLAYER_TRIGGER",
+                ("weighingStation", "triggerNode") => "VEHICLE_TRIGGER",
                 ("loadingTrigger" | "interactionTrigger", "node") => "PLAYER_VEHICLE_TRIGGER",
                 ("sellingPoint", "playerTriggerNode")
                 | ("playerTrigger", "node")
@@ -505,8 +578,12 @@ fn husbandry(
             xml.set(root, "type", "cowHusbandryBarnMilk");
             buffalo_milk(xml, h)?;
         }
-        // Mod types on top of the FS25 dairy barn.
-        Some(kind) if kind.starts_with("cowHusbandry") => buffalo_milk(xml, h)?,
+        Some("cowHusbandryPasture") if xml.find(h, "milk").is_some() => {
+            xml.set(root, "type", MILK_PASTURE);
+            buffalo_milk(xml, h)?;
+        }
+        // Mods name their own types freely, the animals tell what the barn is for.
+        Some(kind) if kind.starts_with("cowHusbandry") || xml.get_raw(animals, "type").is_some_and(|t| t.eq_ignore_ascii_case("COW")) => buffalo_milk(xml, h)?,
         Some("chickenHusbandry") if xml.find(h, "fences").is_some() => {
             xml.set(root, "type", "chickenHusbandryPasture")
         }
@@ -557,6 +634,39 @@ fn husbandry(
 mod tests {
     use super::super::collisions;
     use super::*;
+
+    #[test]
+    fn pallet_shop_only_sells_goods_with_pallets() -> Result<()> {
+        let dir = crate::references::tests::temp_dir("fs22_pallets");
+        std::fs::create_dir_all(dir.join("maps"))?;
+        std::fs::write(dir.join("maps/maps_fillTypes.xml"), "\u{feff}<map><fillTypes><fillType name=\"SEEDS\"/><fillType name=\"FLOUR\"><pallet filename=\"a.xml\"/></fillType></fillTypes></map>")?;
+        let paths = PathConfig { data_dir: dir, ..Default::default() };
+        let mut xml = Document::parse(r#"<placeable><palletBuyingStation><fillType name="SEEDS"/><fillType name="FLOUR"/><fillType name="OWN"/><palletSpawner/></palletBuyingStation></placeable>"#)?;
+        let mut log = vec![];
+        pallet_shop(&mut xml, &paths, &mut log)?;
+        assert_eq!(xml.iter_tag("fillType").filter_map(|n| xml.get_raw(n, "name")).collect::<Vec<_>>(), ["FLOUR", "OWN"]);
+        assert_eq!((log.len(), xml.iter_tag("palletSpawner").count()), (1, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn second_game_test_messages_of_buildings() -> Result<()> {
+        let paths = PathConfig::default();
+        let scene = Document::parse(r#"<i3D><Scene><TransformGroup nodeId="1" name="root"><Shape nodeId="2" name="infoTrigger"/><Shape nodeId="3" name="two"/><Shape nodeId="4" name="two"/></TransformGroup></Scene></i3D>"#)?;
+        let mut shop = Document::parse(
+            r#"<placeable type="pdlc_forestryPack.newSawmill"><palletBuyingStation triggerNode="infoTrigger"/><weighingStation><display node="two" color="0.6 0 0 1" hiddenColor="0.1 0.1 0.1"/></weighingStation><i3dMappings/></placeable>"#,
+        )?;
+        let meta = Document::parse("<modDesc/>")?;
+        assert!(super::super::validate_building(&shop, &meta).is_ok());
+        let roles = prepare(&mut shop, &scene, &paths, false)?;
+        assert_eq!(roles.values().copied().collect::<Vec<_>>(), ["PLAYER_TRIGGER"]);
+        let text = shop.write();
+        assert!(text.contains(r#"type="palletBuyingStation""#) && text.contains(r#"color="0.6 0 0" hiddenColor="0.1 0.1 0.1""#), "{text}");
+        assert!(text.contains(r#"<i3dMapping id="infoTrigger" node="0>0"/>"#) && !text.contains(r#"id="two""#), "{text}");
+        let meta = Document::parse(r#"<modDesc><placeableTypes><type name="mapCow" parent="cowHusbandry"><specialization name="incomePerHour"/><specialization name="windTurbine"/></type></placeableTypes></modDesc>"#)?;
+        assert!(super::super::validate_building(&Document::parse(r#"<placeable type="mapCow"><husbandry/></placeable>"#)?, &meta).is_ok());
+        Ok(())
+    }
 
     #[test]
     fn roles_from_xml_disambiguate_masks() -> Result<()> {
@@ -675,11 +785,11 @@ mod tests {
     #[test]
     fn mixed_barn_fences_and_gates_do_not_stop_the_mod() -> Result<()> {
         let mut x = Document::parse(
-            r#"<placeable type="sheepHusbandry"><husbandry><fences><fence filename="a.xml"/><fence filename="b.xml"/><gate node="0" filename="b.xml"/></fences></husbandry></placeable>"#,
+            r#"<placeable type="sheepHusbandry"><husbandry><fences><fence filename="a.xml"><node node="0"/></fence><fence filename="b.xml"><node node="1"/></fence><gate node="0" filename="b.xml"/></fences></husbandry></placeable>"#,
         )?;
         let mut log = vec![];
         simplify_fences(&mut x, &mut log)?;
-        assert_eq!(x.write().matches(r#"<fence filename="a.xml"/>"#).count(), 2);
+        assert_eq!(x.write().matches(r#"<fence filename="a.xml">"#).count(), 2);
         assert!(!x.write().contains("<gate"));
         assert_eq!(log.len(), 2);
         Ok(())
@@ -737,6 +847,53 @@ mod tests {
         assert!(!ok(r#"<placeable type="scripted"><husbandry/></placeable>"#));
         assert!(!ok(r#"<placeable type="unknown"><husbandry/></placeable>"#));
         assert!(!ok(r#"<placeable type="greenhouse"><productionPoint/></placeable>"#));
+        Ok(())
+    }
+
+    /// The modDesc says what a type is made of, however many steps it takes.
+    #[test]
+    fn types_of_the_mod_are_followed_to_the_game() -> Result<()> {
+        let mut meta = Document::parse(
+            r#"<modDesc><placeableTypes>
+            <type name="meadowCows" parent="cowHusbandryPasture"><specialization name="solarPanels"/></type>
+            <type name="bigMeadow" parent="meadowCows"><specialization name="husbandryStraw"/></type>
+            <type name="horses" parent="horseHusbandry"/>
+            <type name="scripted" parent="cowHusbandryPasture"><specialization name="myScript"/></type>
+            <type name="onScripted" parent="scripted"/>
+            <type name="a" parent="b"/><type name="b" parent="a"/>
+            <type name="lost" parent="unknown"/>
+            </placeableTypes></modDesc>"#,
+        )?;
+        for (kind, expected) in [
+            ("meadowCows", true), ("bigMeadow", true), ("horses", true),
+            ("scripted", false), ("onScripted", false), ("a", false), ("lost", false),
+        ] {
+            let xml = Document::parse(&format!(r#"<placeable type="{kind}"><husbandry/></placeable>"#))?;
+            assert_eq!(super::super::validate_building(&xml, &meta).is_ok(), expected, "{kind}");
+        }
+        // Pastures of FS22 gave milk, those of FS25 do not.
+        super::super::placeable_types(&mut meta, &mut vec![]);
+        let milk = |name: &str| {
+            let ty = meta.iter_tag("type").find(|&t| meta.get_raw(t, "name") == Some(name)).unwrap();
+            meta.children(ty).filter(|&s| meta.get_raw(s, "name") == Some("husbandryMilk")).count()
+        };
+        assert_eq!([milk("meadowCows"), milk("bigMeadow"), milk("horses")], [1, 0, 0]);
+        Ok(())
+    }
+
+    #[test]
+    fn cow_barns_with_an_own_type_store_buffalo_milk() -> Result<()> {
+        let scene = Document::parse(r#"<i3D><Scene><TransformGroup nodeId="1"/></Scene></i3D>"#)?;
+        for (animal, expected) in [("COW", true), ("SHEEP", false)] {
+            let mut xml = Document::parse(&format!(
+                r#"<placeable type="mapBarn"><husbandry><storage fillTypes="MILK"><capacity fillType="MILK" capacity="50"/></storage>
+                <loadingStation><loadTrigger fillTypes="MILK"/></loadingStation><animals type="{animal}"><navigation rootNode="0>"/></animals></husbandry></placeable>"#
+            ))?;
+            prepare(&mut xml, &scene, &PathConfig::default(), true)?;
+            let text = xml.write();
+            assert_eq!(text.matches(r#"fillTypes="MILK BUFFALOMILK""#).count(), if expected { 2 } else { 0 }, "{text}");
+            assert_eq!(text.contains(r#"fillType="BUFFALOMILK" capacity="50""#), expected);
+        }
         Ok(())
     }
 
@@ -856,5 +1013,27 @@ mod tests {
             };
         }
         Ok(())
+    }
+
+    #[test]
+    fn pastures_of_the_base_game_are_supported() {
+        let meta = Document::parse("<modDesc/>").unwrap();
+        for animal in ["cow", "pig", "horse", "chicken"] {
+            let xml = Document::parse(&format!(
+                r#"<placeable type="{animal}HusbandryPasture"><base><filename>a.i3d</filename></base><husbandry/></placeable>"#
+            ))
+            .unwrap();
+            assert!(super::super::validate_building(&xml, &meta).is_ok(), "{animal}");
+        }
+    }
+
+    #[test]
+    fn fences_without_posts_are_dropped() {
+        let mut xml = Document::parse(
+            r#"<placeable><husbandry><fences><fence filename="a/fencesFarmLevel03Singleton.xml"><!-- <node node="1"/> --></fence></fences></husbandry></placeable>"#,
+        )
+        .unwrap();
+        simplify_fences(&mut xml, &mut vec![]).unwrap();
+        assert!(!xml.write().contains("fence"), "{}", xml.write());
     }
 }

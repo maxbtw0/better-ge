@@ -2472,7 +2472,7 @@ fn support_feet_upper_links_and_sounds() -> Result<()> {
         r#"<soundTemplates><template name="treeCut" file="$data/sounds/tools/cut.wav" innerRadius="1.0"><volume indoor="0.4" outdoor="3.5"/><sourceRandomization file="$data/sounds/tools/gone.wav"/></template></soundTemplates>"#,
     )?;
     let mut xml = parse(r#"<vehicle><sound template="treeCut" linkNode="saw"/></vehicle>"#);
-    vehicle_xml::renamed_sounds(&mut xml, &data, &old, &mut vec![]);
+    vehicle_xml::renamed_sounds(&mut xml, &data, &old, &mut BTreeMap::new(), &mut vec![]);
     let n = xml.iter_tag("sound").next().unwrap();
     assert_eq!(xml.get_raw(n, "template"), None);
     assert_eq!(xml.get_raw(n, "file"), Some("$data/sounds/tools/cut.wav"));
@@ -2506,7 +2506,24 @@ fn shop_names_from_the_old_game_become_plain_text() -> Result<()> {
     Ok(())
 }
 
+/// The biogas plants of Landersum only bring an XML, their model belongs to FS22.
+#[test]
+fn buildings_with_a_scene_of_the_old_game_are_converted() -> Result<()> {
+    let dir = temp_dir("building_of_the_old_game");
+    fs::write(dir.join("modDesc.xml"), r#"<modDesc><storeItems><storeItem xmlFilename="a.xml"/><storeItem xmlFilename="b.xml"/></storeItems></modDesc>"#)?;
+    let shop = |scene: &str| format!(r#"<placeable type="sellingStation"><base><filename>$data/{scene}</filename></base><sellingStation/></placeable>"#);
+    fs::write(dir.join("a.xml"), shop("placeables/planET/bga.i3d"))?;
+    fs::write(dir.join("b.xml"), shop("placeables/../../bga.i3d"))?;
+    let plan = Plan::scan(&dir.join("modDesc.xml"))?;
+    let target = Path::new("extraPlaceables").join("planET/bga.i3d");
+    assert_eq!(plan.external.get(&target), Some(&Path::new("placeables").join("planET/bga.i3d")));
+    assert!(plan.jobs[&target][0].kind == Kind::Building);
+    assert_eq!((plan.jobs.len(), plan.errors.len()), (1, 1), "{:?}", plan.errors);
+    Ok(())
+}
+
 /// Converts one unpacked mod: `BETTER_GE_FS22_MAP=folder BETTER_GE_OUT=new folder`.
+/// `BETTER_GE_REMOVE="rye mustard"` chooses "None" for these plants, as the user can in the list.
 #[test]
 #[ignore = "needs an FS22 mod and both games"]
 fn converts_one_mod() -> Result<()> {
@@ -2516,6 +2533,24 @@ fn converts_one_mod() -> Result<()> {
     let paths = PathConfig::default();
     let plan = Plan::scan(&PathBuf::from(src).join("modDesc.xml"))?;
     println!("{:?}", plan.dependencies);
-    plan.convert_to(&PathBuf::from(dest), &paths, &old_data(&paths), true, None, Choice::Substitute, None)?;
+    let remove = std::env::var("BETTER_GE_REMOVE").unwrap_or_default();
+    let (tx, reviews) = std::sync::mpsc::channel::<maps::Review>();
+    let mut asker = Asker::new(std::sync::mpsc::channel().0, true);
+    asker.reviews = Some(tx);
+    let list = remove.clone();
+    let user = std::thread::spawn(move || {
+        for mut review in reviews {
+            for row in &mut review.proposal.rows {
+                if row.kind == scene::map_upgrade::Kind::Plant && list.split(' ').any(|n| n == row.name) {
+                    row.target = scene::map_upgrade::Target::Remove;
+                }
+            }
+            let _ = review.reply.send(review.proposal);
+        }
+    });
+    let ask = (!remove.is_empty()).then_some(&asker);
+    plan.convert_to(&PathBuf::from(dest), &paths, &old_data(&paths), true, ask, Choice::Substitute, None)?;
+    drop(asker);
+    user.join().unwrap();
     Ok(())
 }

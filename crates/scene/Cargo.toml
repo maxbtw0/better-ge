@@ -13,6 +13,7 @@ shapes = { path = "../shapes" }
 collision = { path = "../collision" }
 navmesh = { path = "../navmesh" }
 terrain = { path = "../terrain" }
+assets = { path = "../assets" }
 anim = { path = "../anim" }
 glam = "0.30"
 serde = { version = "1", features = ["derive"] }

@@ -52,7 +52,8 @@ const REPLACED: [&str; 12] = [
 ];
 
 /// Without counterpart in FS25 (`growth` is part of the foliage XML now).
-const REMOVED: [&str; 2] = ["growth", "competitiveMultiplayer"];
+/// The helpers name persons of FS22, the game brings its own.
+const REMOVED: [&str; 3] = ["growth", "competitiveMultiplayer", "helpers"];
 
 const NPCS: [&str; 6] = ["GRANDPA", "FORESTER", "FARMER", "HELPER", "ANIMAL_DEALER", "FISHERMAN"];
 
@@ -258,15 +259,19 @@ impl Config<'_> {
         let data = self.p.source.paths.data_dir.join("maps");
         let old_data = self.p.source.old.join("maps");
         let known = names(&data.join("maps_fillTypes.xml"), "fillType", "name");
+        let gone = self.p.removed_goods();
         let mut own = BTreeSet::new();
         if let Some(file) = self.own_file("fillTypes") {
             let before = names(&old_data.join("maps_fillTypes.xml"), "fillType", "name");
             let mut doc = load(&file)?;
-            own = keep_new(&mut doc, "fillType", "name", &|n| !known.contains(n) && !before.contains(n))?;
+            own = keep_new(&mut doc, "fillType", "name", &|n| !known.contains(n) && !before.contains(n) && !gone.contains(n))?;
             let all = known.union(&own).cloned().collect::<BTreeSet<_>>();
             filter_lists(&mut doc, "fillTypeCategory", None, &own)?;
             filter_lists(&mut doc, "fillTypeSound", Some("fillTypes"), &own)?;
             filter_converters(&mut doc, "fillTypeConverter", &own, &all)?;
+            let tippable = names(&data.join("maps_densityMapHeightTypes.xml"), "densityMapHeightType", "fillTypeName");
+            let base = load(&data.join("maps_fillTypes.xml"))?;
+            super::fills::textures(&self.p.source, &mut doc, &base, &tippable, self.out)?;
             self.data_files(&mut doc)?;
             self.put(&file, &doc)?;
             self.log.push(t!("{} own filling type(s) kept: {}", own.len(), own.iter().cloned().collect::<Vec<_>>().join(", ")));
@@ -313,11 +318,10 @@ impl Config<'_> {
         }
         let list = child(&self.doc, "fruitTypes").expect("inserted above");
         // The meadow on the ground decides which file describes it.
-        if let Some(meadow) = self.plants.iter().find(|p| p.new.as_deref() == Some("meadow")) {
-            for n in self.doc.children(list).collect::<Vec<_>>() {
-                if self.doc.get(n, "filename").is_some_and(|f| f.contains("/meadow/")) {
-                    self.doc.set(n, "filename", &meadow.filename);
-                }
+        let meadow = self.plants.iter().find(|p| p.new.as_deref() == Some("meadow")).map(|p| p.filename.clone());
+        for n in self.doc.children(list).collect::<Vec<_>>() {
+            if let Some(old) = self.doc.get(n, "filename").filter(|f| f.contains("/meadow/")).map(|f| f.into_owned()) {
+                self.doc.set(n, "filename", &meadow.clone().unwrap_or_else(|| super::foliage::standard(old)));
             }
         }
         let mut own = BTreeSet::new();
@@ -373,6 +377,19 @@ impl Config<'_> {
                     continue;
                 };
                 self.doc.set(n, "layerName", &new);
+                // Stones have three channels, some maps claim four.
+                let bits = self.p.old_plants.iter().find(|p| p.single && p.name.eq_ignore_ascii_case(&old)).map(|p| p.channels());
+                for key in ["numChannels", "numStateChannels"] {
+                    if let Some(bits) = bits.filter(|&b| number::<u32>(&self.doc, n, key).is_some_and(|v| v > b)) {
+                        self.doc.set(n, key, &bits.to_string());
+                    }
+                }
+                // The game only reads `numChannels` and takes four without it.
+                if self.doc.get_raw(n, "numChannels").is_none() {
+                    if let Some(v) = number::<u32>(&self.doc, n, "numStateChannels").filter(|&v| v != 4) {
+                        self.doc.set(n, "numChannels", &v.to_string());
+                    }
+                }
                 if let (true, Some(p), Some(s)) = (mapping, plant, number::<usize>(&self.doc, n, "state")) {
                     let state = p.states.get(s).copied().unwrap_or(s as u32);
                     self.doc.set(n, "state", &state.to_string());
@@ -441,6 +458,12 @@ pub(super) fn systems(p: &Proposal, doc: &mut Document, out: &mut Output) -> Res
             own.remove(old)?;
             let copy = own.copy_subtree(&reference, from)?;
             own.insert_child(own.root(), at, copy)?;
+            let root = own.root();
+            if own.get(root, "licensePlates").is_some_and(|v| !exists(&p.source, &v)) {
+                if let Some(plates) = reference.get(reference.root(), "licensePlates") {
+                    own.set(root, "licensePlates", &plates);
+                }
+            }
             out.put(&p.source, &file, own.to_bytes().map_err(invalid)?)?;
             out.log.push(t!("{system} now uses the entries of {new}"));
         }
@@ -469,14 +492,54 @@ fn keep_new(doc: &mut Document, tag: &str, attr: &str, new: &dyn Fn(&str) -> boo
     let mut gone = Vec::new();
     for n in doc.iter_tag(tag) {
         let name = doc.get(n, attr).unwrap_or_default().to_ascii_uppercase();
-        if new(&name) {
-            kept.insert(name);
-        } else {
+        // Lists of mods name some entries twice.
+        if !(new(&name) && kept.insert(name)) {
             gone.push(n);
         }
     }
     doc.remove_elements(&gone)?;
     Ok(kept)
+}
+
+/// Goods that only the crops among `removed` (in capitals) yield: grain, swath and what becomes of it when chopped or dried.
+pub(super) fn goods_of(source: &Source, removed: &BTreeSet<String>) -> BTreeSet<String> {
+    if removed.is_empty() {
+        return BTreeSet::new();
+    }
+    let known = names(&source.paths.data_dir.join("maps/maps_fillTypes.xml"), "fillType", "name");
+    let (mut gone, mut kept) = (BTreeSet::new(), known);
+    let mut dried = Vec::new();
+    let pairs = |doc: &Document, tag: &str| {
+        let value = |n, a: &str| doc.get(n, a).unwrap_or_default().trim().to_ascii_uppercase();
+        doc.iter_tag(tag).flat_map(|l| doc.children(l)).map(|n| (value(n, "from"), value(n, "to"))).collect::<Vec<_>>()
+    };
+    let read = |config: &PathBuf, element: &str| load(&referenced(source, config, element)?).ok();
+    for config in &source.configs {
+        if let Some(doc) = read(config, "fruitTypes") {
+            let mut yields = pairs(&doc, "fruitTypeConverter");
+            for n in doc.iter_tag("fruitType") {
+                let name = doc.get(n, "name").unwrap_or_default().to_ascii_uppercase();
+                let swath = doc.find(n, "windrow").and_then(|w| doc.get(w, "name")).map(|w| w.to_ascii_uppercase());
+                yields.extend(swath.map(|w| (name.clone(), w)));
+                yields.push((name.clone(), name));
+            }
+            for (from, to) in yields {
+                if removed.contains(&from) { gone.insert(to) } else { kept.insert(to) };
+            }
+        }
+        if let Some(doc) = read(config, "fillTypes") {
+            dried.extend(pairs(&doc, "fillTypeConverter"));
+        }
+    }
+    loop {
+        gone.retain(|g| !kept.contains(g));
+        let next = dried.iter().filter(|(from, to)| gone.contains(from) && !gone.contains(to) && !kept.contains(to));
+        let next = next.filter(|(_, to)| dried.iter().all(|(f, t)| t != to || f == to || gone.contains(f))).map(|p| p.1.clone()).collect::<Vec<_>>();
+        if next.is_empty() {
+            return gone;
+        }
+        gone.extend(next);
+    }
 }
 
 /// Lists of names separated by blanks, as text or in an attribute: keeps those in `own`, drops empty lists.
@@ -541,6 +604,21 @@ fn listed(gone: &BTreeMap<String, usize>) -> String {
     gone.iter().map(|(name, n)| if *n > 1 { format!("{name} ({n}×)") } else { name.clone() }).collect::<Vec<_>>().join(", ")
 }
 
+/// FS22 named buildings of the map with `mapBoundId`, several could share one. FS25 needs a different `uniqueId` for each.
+fn unique_ids(doc: &mut Document, tag: &str) {
+    let nodes = doc.iter_tag(tag).collect::<Vec<_>>();
+    let mut used = nodes.iter().filter_map(|&n| doc.get(n, "uniqueId").map(|v| v.into_owned())).collect::<BTreeSet<_>>();
+    for n in nodes {
+        let Some(old) = doc.get(n, "mapBoundId").map(|v| v.into_owned()) else { continue };
+        doc.remove_attr(n, "mapBoundId");
+        if doc.get_raw(n, "uniqueId").is_none() && !old.trim().is_empty() {
+            let id = std::iter::once(old.clone()).chain((2..).map(|i| format!("{old}_{i}"))).find(|id| !used.contains(id)).unwrap_or(old);
+            doc.set(n, "uniqueId", &id);
+            used.insert(id);
+        }
+    }
+}
+
 /// Vehicles and buildings of a new savegame, named in the modDesc.
 fn placed_objects(p: &Proposal, out: &mut Output, log: &mut Vec<String>) -> Result<()> {
     let Ok(desc) = load(&p.source.root.join("modDesc.xml")) else { return Ok(()) };
@@ -556,6 +634,7 @@ fn placed_objects(p: &Proposal, out: &mut Output, log: &mut Vec<String>) -> Resu
             let mut doc = load(&file)?;
             let before = doc.write();
             let gone = remove_missing(&p.source, &mut doc, tag, "filename")?;
+            unique_ids(&mut doc, tag);
             for n in doc.iter_tag(tag).collect::<Vec<_>>() {
                 let state = match doc.get_raw(n, "propertyState") {
                     Some("1") => "OWNED",
@@ -574,4 +653,29 @@ fn placed_objects(p: &Proposal, out: &mut Output, log: &mut Vec<String>) -> Resu
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_building_gets_its_own_id() {
+        let mut doc = Document::parse(r#"<placeables><placeable mapBoundId="barn"/><placeable mapBoundId="barn"/><placeable uniqueId="mill" mapBoundId="x"/><placeable mapBoundId="mill"/><placeable/></placeables>"#).unwrap();
+        unique_ids(&mut doc, "placeable");
+        let ids = doc.iter_tag("placeable").map(|n| doc.get_raw(n, "uniqueId")).collect::<Vec<_>>();
+        assert_eq!(ids, [Some("barn"), Some("barn_2"), Some("mill"), Some("mill_2"), None]);
+        assert!(!doc.write().contains("mapBoundId"));
+    }
+}
+
+#[cfg(test)]
+pub(super) fn plant_lists(p: &Proposal, text: &str) -> String {
+    let plants = [Placed { old: "stone".into(), new: Some("stone".into()), filename: String::new(), kept: false, states: vec![] }];
+    let (mut out, mut log) = (Output::default(), vec![]);
+    let doc = Document::parse(text).unwrap();
+    let reference = Document::parse("<map/>").unwrap();
+    let mut c = Config { p, plants: &plants, reference: &reference, doc, config: Path::new("map.xml"), out: &mut out, log: &mut log };
+    c.foliage_lists().unwrap();
+    c.doc.write()
 }

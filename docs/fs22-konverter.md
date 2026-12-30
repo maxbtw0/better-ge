@@ -33,7 +33,10 @@ Vor dem Schreiben zeigt der Konverter die **Zuordnung** zum Absegnen, auch bei �
 stehen Name, Flächenanteil und Vorschlag. Gelb markiert ist, was kein eindeutiges Gegenstück hat. „Texturen aus“ wählt
 die Basegame-Map, deren Texturen und Pflanzen bevorzugt werden.
 
-- Texturen aus `$data` bekommen ihr FS25-Gegenstück, eigene Texturen der Map bleiben.
+- Jede Bodentextur bekommt einen Vorschlag aus dem FS25: erst nach dem Material im Namen, dann nach dem Aussehen der
+  Diffuse. Das gilt auch für eigene Texturen der Map. „Original behalten“ wandelt sie in das Texturformat des FS25 um.
+- Eigene Füllsorten der Map behalten ihre Bilder und bekommen Relief und Werte einer ähnlichen Sorte des FS25.
+- Trigger-Symbole, Wasser und Materialien mit Fahrzeug-Shader werden auf den FS25 umgestellt.
 - Eine Pflanze wird nur ersetzt, wenn alle auf der Map benutzten Wachstumszustände ein Gegenstück haben. Sonst bleibt
   das FS22-Original samt Fruchtdaten.
 - Gebäude und Fahrzeuge aus fehlenden Mods, DLCs oder dem FS22 fallen aus den Startdateien der Map. Der Bericht nennt sie.

@@ -96,14 +96,21 @@ fn parents(meta: &Document, known: &Known, ty: i3dxml::NodeId) -> BTreeSet<Strin
     all
 }
 
+/// Specializations of one type that register the same function; the game then refuses the whole type.
+/// The first is dropped when the base type brings the second.
+const CLASHES: [(&str, &str); 1] = [("windTurbine", "solarPanels")];
+
 /// FS25 types already contain some specializations that mods added in FS22.
 pub(super) fn inherited(meta: &mut Document, known: &Known, log: &mut Vec<String>) -> Result<()> {
     let mut doubled = vec![];
+    let mut clashing = vec![];
     for ty in meta.iter_tag("type") {
         let above = parents(meta, known, ty);
         for (name, n) in specializations(meta, ty) {
             if above.contains(&name) {
                 doubled.push((meta.get_raw(ty, "name").unwrap_or("?").to_owned(), name, n));
+            } else if let Some((_, base)) = CLASHES.iter().find(|(own, base)| *own == name && above.contains(*base)) {
+                clashing.push((meta.get_raw(ty, "name").unwrap_or("?").to_owned(), name, *base, n));
             }
         }
     }
@@ -111,7 +118,101 @@ pub(super) fn inherited(meta: &mut Document, known: &Known, log: &mut Vec<String
         meta.remove(n)?;
         log.push(t!("Type {ty} · {name} removed, already part of the base type in FS25"));
     }
+    for (ty, name, base, n) in clashing {
+        meta.remove(n)?;
+        log.push(t!("Check – type {ty} · {name} removed, FS25 cannot combine it with {base} of the base type"));
+    }
     Ok(())
+}
+
+/// Takes the goods of removed crops out of every file of the mod, FS25 reports each unknown name.
+pub(super) fn removed_goods(
+    gone: &BTreeSet<String>,
+    root: &Path,
+    desc: &Path,
+    skip: &BTreeSet<PathBuf>,
+    changes: &mut BTreeMap<PathBuf, Vec<u8>>,
+    log: &mut Vec<String>,
+) -> Result<()> {
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let mut files = Vec::new();
+    collect(root, &mut files)?;
+    let mut list = changes.keys().cloned().collect::<BTreeSet<_>>();
+    for f in files.iter().filter(|f| !skip.contains(*f) && *f != desc) {
+        list.insert(f.strip_prefix(root)?.to_owned());
+    }
+    let mut count = 0;
+    for rel in list.into_iter().filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml"))) {
+        let bytes = match changes.get(&rel) {
+            Some(b) => b.clone(),
+            None => fs::read(root.join(&rel))?,
+        };
+        let text = String::from_utf8_lossy(&bytes).to_ascii_uppercase();
+        if !gone.iter().any(|g| text.contains(g.as_str())) {
+            continue;
+        }
+        let Ok(mut xml) = Document::from_xml_bytes(&bytes).or_else(|_| read(&root.join(&rel))) else { continue };
+        let productions = |xml: &Document| xml.iter_tag("production").count();
+        let before = productions(&xml);
+        if without_goods(&mut xml, gone)? {
+            count += 1;
+            let lost = before - productions(&xml);
+            if lost > 0 {
+                log.push(t!("Check – {}: {lost} production(s) removed, they need a removed crop", rel.display()));
+            }
+            changes.insert(rel, xml.to_bytes()?);
+        }
+    }
+    log.push(t!("Goods of removed crops taken out of {count} file(s): {}", gone.iter().cloned().collect::<Vec<_>>().join(", ")));
+    Ok(())
+}
+
+/// Lists lose the names in `gone`. Entries about nothing else disappear, productions as a whole.
+fn without_goods(xml: &mut Document, gone: &BTreeSet<String>) -> Result<bool> {
+    let is_gone = |v: &str| gone.contains(&v.trim().to_ascii_uppercase());
+    let mut remove = Vec::new();
+    let mut changed = false;
+    for n in xml.iter().collect::<Vec<_>>() {
+        let entry = matches!(xml.tag(n), "fillType" | "fruitType");
+        let attrs = xml.attrs(n).map(|(k, v)| (k.to_owned(), v.to_owned())).collect::<Vec<_>>();
+        for (key, value) in attrs {
+            let lower = key.to_ascii_lowercase();
+            if ["filltypes", "fruittypes"].iter().any(|k| lower.ends_with(k)) {
+                let left = value.split_whitespace().filter(|v| !is_gone(v)).collect::<Vec<_>>();
+                if left.len() == value.split_whitespace().count() {
+                    continue;
+                }
+                changed = true;
+                if left.is_empty() {
+                    remove.push(n);
+                } else {
+                    xml.set(n, &key, &left.join(" "));
+                }
+            } else if is_gone(&value) && (["filltype", "fruittype", "filltypename", "fruittypename"].iter().any(|k| lower.ends_with(k)) || entry && key == "name") {
+                changed = true;
+                let mut production = Some(n);
+                while let Some(p) = production.filter(|&p| xml.tag(p) != "production") {
+                    production = xml.parent(p);
+                }
+                if let Some(p) = production {
+                    remove.push(p);
+                } else if entry || xml.children(n).next().is_none() {
+                    remove.push(n);
+                } else {
+                    xml.remove_attr(n, &key);
+                }
+            }
+        }
+    }
+    // An entry inside another removed one is gone already.
+    let inside = |n| std::iter::successors(xml.parent(n), |&p| xml.parent(p)).any(|p| remove.contains(&p));
+    let mut top = remove.iter().copied().filter(|&n| n != xml.root() && !inside(n)).collect::<Vec<_>>();
+    let mut seen = Vec::new();
+    top.retain(|n| !seen.contains(n) && { seen.push(*n); true });
+    xml.remove_elements(&top)?;
+    Ok(changed)
 }
 
 /// Barns with a fence the player places need the meadow of FS25.
@@ -127,6 +228,31 @@ pub(super) fn meadow_types(meta: &mut Document, known: &Known, types: &BTreeSet<
             let n = meta.create_element_with("specialization", &[("name", NAME)]);
             meta.append_child(ty, n)?;
         }
+    }
+    Ok(())
+}
+
+/// Building type for pastures whose cows are milked.
+pub(super) fn milk_pasture(meta: &mut Document) -> Result<()> {
+    let list = match meta.find(meta.root(), "placeableTypes") {
+        Some(n) => n,
+        None => {
+            let n = meta.create_element("placeableTypes");
+            meta.append_child(meta.root(), n)?;
+            n
+        }
+    };
+    let known = meta.children(list).any(|t| meta.get_raw(t, "name") == Some(placeable::MILK_PASTURE));
+    if !known {
+        let ty = meta.create_element_with("type", &[
+            ("name", placeable::MILK_PASTURE),
+            ("parent", "cowHusbandryPasture"),
+            ("className", "Placeable"),
+            ("filename", "$dataS/scripts/placeables/Placeable.lua"),
+        ]);
+        let milk = meta.create_element_with("specialization", &[("name", "husbandryMilk")]);
+        meta.append_child(ty, milk)?;
+        meta.append_child(list, ty)?;
     }
     Ok(())
 }
@@ -253,6 +379,18 @@ mod tests {
         Ok(())
     }
 
+    /// Barns of FS25 have solar panels, which define the same function as the wind turbine. The type would not load.
+    #[test]
+    fn specializations_that_clash_with_the_parent_are_removed() -> Result<()> {
+        let mut meta = Document::parse(
+            r#"<modDesc><placeableTypes><type name="barn" parent="cowHusbandryBarnMilk"><specialization name="windTurbine"/><specialization name="own"/></type><type name="mill" parent="simplePlaceable"><specialization name="windTurbine"/></type></placeableTypes></modDesc>"#,
+        )?;
+        inherited(&mut meta, &known(), &mut vec![])?;
+        let left = meta.iter_tag("specialization").map(|n| meta.get_raw(n, "name").unwrap()).collect::<Vec<_>>();
+        assert_eq!(left, ["own", "windTurbine"]);
+        Ok(())
+    }
+
     /// FS25 ignores texts whose name it uses itself and shows its own text.
     #[test]
     fn texts_with_a_name_of_the_game_are_renamed() -> Result<()> {
@@ -300,6 +438,40 @@ mod tests {
         let part = convert(r#"<vehicle><part node="a" startRot="0 - 0" endRot="0 90 0"/><part node="b" shaderParameter="lightControl" shaderEndValues="0.4 - 0 0"/></vehicle>"#)?;
         assert!(part.contains(r#"startRot="0 0 0""#), "{part}");
         assert!(part.contains(r#"shaderParameter="lightIds0" shaderEndValues="0.4 - 0 0""#), "{part}");
+        Ok(())
+    }
+
+    #[test]
+    fn milked_pastures_get_a_type() -> Result<()> {
+        let mut meta = Document::parse("<modDesc><maps/></modDesc>")?;
+        milk_pasture(&mut meta)?;
+        milk_pasture(&mut meta)?;
+        let text = meta.write();
+        assert_eq!(text.matches(r#"<type name="cowHusbandryPastureMilk" parent="cowHusbandryPasture""#).count(), 1, "{text}");
+        // The game looks for the script of the parent in the folder of the mod.
+        assert!(text.contains(r#"filename="$dataS/scripts/placeables/Placeable.lua""#) && text.contains(r#"className="Placeable""#), "{text}");
+        assert_eq!(text.matches(r#"<specialization name="husbandryMilk"/>"#).count(), 1, "{text}");
+        Ok(())
+    }
+
+    #[test]
+    fn buildings_forget_the_goods_of_removed_crops() -> Result<()> {
+        let gone = ["TRITICALE".to_owned(), "LINSEED".to_owned()].into();
+        let mut xml = Document::parse(
+            r#"<placeable><storage fillTypes="WHEAT triticale OAT"><capacity fillType="TRITICALE" capacity="5"/></storage>
+<unloadTrigger fillTypes="LINSEED"><baleTrigger node="0"/></unloadTrigger><fillType name="triticale" priceScale="1"/><fillType name="WHEAT"/>
+<production id="oil"><inputs><input fillType="LINSEED"/><input fillType="WATER"/></inputs></production><production id="flour"><input fillType="WHEAT"/></production>
+<fillUnit startFillType="LINSEED"><node name="LINSEED"/></fillUnit></placeable>"#,
+        )?;
+        assert!(without_goods(&mut xml, &gone)?);
+        let text = xml.write();
+        for part in [r#"<storage fillTypes="WHEAT OAT""#, r#"<fillType name="WHEAT"/>"#, r#"id="flour""#, r#"<fillUnit><node name="LINSEED"/>"#] {
+            assert!(text.contains(part), "{part}\n{text}");
+        }
+        for part in ["capacity", "unloadTrigger", "riticale", r#"id="oil""#] {
+            assert!(!text.contains(part), "{part}\n{text}");
+        }
+        assert!(!without_goods(&mut xml, &gone)?);
         Ok(())
     }
 }

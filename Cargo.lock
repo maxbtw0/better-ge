@@ -3413,6 +3413,7 @@ name = "scene"
 version = "0.9.0-beta"
 dependencies = [
  "anim",
+ "assets",
  "collision",
  "glam",
  "i18n",
