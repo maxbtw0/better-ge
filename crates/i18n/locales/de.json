@@ -4971,5 +4971,8 @@
  "Check – type {ty} · {name} removed, FS25 cannot combine it with {base} of the base type": "Prüfen – Typ {ty} · {name} entfernt, FS25 kann das nicht mit {base} des Grundtyps verbinden",
  "Check – no occluders for a height map of {}², the game computes them on every start": "Prüfen – keine Verdecker für eine Höhenkarte mit {}², das Spiel berechnet sie bei jedem Start",
  "Occluders of the terrain computed, the game loads the map without a long pause": "Verdecker des Geländes berechnet, das Spiel lädt die Map ohne lange Pause",
- "{count} plant material(s) of FS22 no longer change color with the seasons, FS25 needs other textures for it": "{count} Pflanzenmaterial(ien) aus dem FS22 färben sich nicht mehr mit den Jahreszeiten, FS25 braucht dafür andere Texturen"
+ "{count} plant material(s) of FS22 no longer change color with the seasons, FS25 needs other textures for it": "{count} Pflanzenmaterial(ien) aus dem FS22 färben sich nicht mehr mit den Jahreszeiten, FS25 braucht dafür andere Texturen",
+ "Texture arrays of FS22 split – {layers} layer(s) got their own texture, {count} mesh(es) divided": "Textur-Arrays aus dem FS22 aufgeteilt – {layers} Lage(n) mit eigener Textur, {count} Mesh(es) geteilt",
+ "Check – {name}: {crossing} triangles over several texture layers assigned by centroid.": "Prüfen – {name}: {crossing} Dreiecke über mehreren Texturlagen nach dem Schwerpunkt zugeordnet.",
+ "Check – texture array {name} not readable, material without texture: {e}": "Prüfen – Textur-Array {name} nicht lesbar, Material ohne Textur: {e}"
 }

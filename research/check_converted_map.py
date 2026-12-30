@@ -175,5 +175,33 @@ for file in Path(mod).rglob("*.xml"):
         if not p.is_file() and not p.with_suffix(".ogg").is_file():
             bad.append(f"{file.relative_to(mod)}: $data/{name} is missing in FS25")
 
+# A picture of the wrong kind crashed the game while loading (Landersum): arrays only fit shaders that expect them.
+variations = {}
+for file in Path(mod).rglob("*.i3d"):
+    x = read(file)
+    names = dict(re.findall(r'<File fileId="(\d+)" filename="([^"]*)"', x))
+    for m in re.findall(r"<Material [^>]*/>|<Material [^>]*[^/]>.*?</Material>", x, re.S):
+        shader = names.get(attr(m, "customShaderId"), "")
+        where = f"{file.relative_to(mod)}: material {attr(m, 'name')}"
+        if shader.startswith("$data/"):
+            if shader not in variations:
+                code = read(data + shader[5:]) if os.path.isfile(data + shader[5:]) else ""
+                variations[shader] = set(re.findall(r'<Variation\s+name\s*=\s*"([^"]*)"', code))
+            v = attr(m, "customShaderVariation")
+            if v and v not in variations[shader]:
+                bad.append(f"{where}: {os.path.basename(shader)} of FS25 has no variation {v}")
+        for tag, i in re.findall(r'<(Texture|Normalmap|Glossmap) [^>]*?fileId="(\d+)"', m):
+            name = names.get(i, "")
+            p = os.path.splitext(data + name[5:] if name.startswith("$data") else os.path.join(file.parent, name))[0] + ".dds"
+            if shader.endswith(("groundHeightShader.xml", "fillPlaneShader.xml")) or not os.path.isfile(p):
+                continue
+            with open(p, "rb") as f:
+                h = f.read(148)
+            if h[84:88] == b"DX10" and int.from_bytes(h[140:144], "little") > 1:
+                bad.append(f"{where}: {tag} is a texture array")
+for tag in re.findall(r"<(?:deco|paintable)Foliage [^>]*>", config):
+    if (attr(tag, "numStateChannels") or "4") != "4" and attr(tag, "numChannels") != attr(tag, "numStateChannels"):
+        bad.append(f"{attr(tag, 'layerName')}: the game takes four channels without numChannels")
+
 print("\n".join(bad) or "ok")
 sys.exit(bool(bad))

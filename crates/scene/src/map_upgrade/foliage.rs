@@ -30,7 +30,7 @@ pub(super) struct OldPlant {
     xml: PathBuf,
     pub states: Vec<String>,
     /// Bits the XML uses.
-    bits: u32,
+    pub bits: u32,
     /// Pixels per state (0 = nothing).
     used: Vec<u64>,
     pub share: f64,

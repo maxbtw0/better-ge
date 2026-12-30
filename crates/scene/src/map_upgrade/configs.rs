@@ -384,6 +384,12 @@ impl Config<'_> {
                         self.doc.set(n, key, &bits.to_string());
                     }
                 }
+                // The game only reads `numChannels` and takes four without it.
+                if self.doc.get_raw(n, "numChannels").is_none() {
+                    if let Some(v) = number::<u32>(&self.doc, n, "numStateChannels").filter(|&v| v != 4) {
+                        self.doc.set(n, "numChannels", &v.to_string());
+                    }
+                }
                 if let (true, Some(p), Some(s)) = (mapping, plant, number::<usize>(&self.doc, n, "state")) {
                     let state = p.states.get(s).copied().unwrap_or(s as u32);
                     self.doc.set(n, "state", &state.to_string());
@@ -661,4 +667,15 @@ mod tests {
         assert_eq!(ids, [Some("barn"), Some("barn_2"), Some("mill"), Some("mill_2"), None]);
         assert!(!doc.write().contains("mapBoundId"));
     }
+}
+
+#[cfg(test)]
+pub(super) fn plant_lists(p: &Proposal, text: &str) -> String {
+    let plants = [Placed { old: "stone".into(), new: Some("stone".into()), filename: String::new(), kept: false, states: vec![] }];
+    let (mut out, mut log) = (Output::default(), vec![]);
+    let doc = Document::parse(text).unwrap();
+    let reference = Document::parse("<map/>").unwrap();
+    let mut c = Config { p, plants: &plants, reference: &reference, doc, config: Path::new("map.xml"), out: &mut out, log: &mut log };
+    c.foliage_lists().unwrap();
+    c.doc.write()
 }

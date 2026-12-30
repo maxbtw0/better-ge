@@ -139,9 +139,22 @@ Prüfung einer konvertierten Map: `python research/check_converted_map.py <Mod-O
 - `cowHusbandryPasture` hat in FS25 kein `husbandryMilk` (`sdk/xmlDoku/placeableTypes.xml`, verifiziert). Weiden mit
   `<milk>` bekommen deshalb den Mod-Typ `cowHusbandryPastureMilk`.
 
-## Info-Ebenen (Ursache im Spiel-Log vom 30.12.2026, Gegenprobe im Spiel steht aus)
+## Info-Ebenen (verifiziert: Farmlands und Felder laden im zweiten Start vom 30.12.2026)
 
 FS25 findet eine `<InfoLayer>` nur mit `runtime="true"`. Landersum hatte `farmlands` ohne diese Angabe: „No info layer
 'farmlands' defined on terrain!“, danach bricht das Laden ab. Der Konverter setzt sie bei allen Ebenen.
 Eigene Gebäudetypen brauchen `className` und `filename="$dataS/…"`, sonst sucht das Spiel das Skript in der Mod.
 Gebäude, deren Modell zum FS22-Grundspiel gehört, bekommen es als Kopie unter `extraPlaceables/`.
+
+## Textur-Arrays im `buildingShader` (Hypothese als Absturzursache, Spieltest steht aus)
+
+Die Varianten `USE_TEXTURE_ARRAY` und `USE_TEXTURE_ARRAY_COLOR_MASK` aus `$data/fs19support/shaders/buildingShader.xml`
+gibt es in FS25 nicht. Textur, Normal- und Glossmap bleiben dann Arrays auf Plätzen für einfache Texturen („has wrong
+type (2darray instead of 2d)“). Beide Abstürze von Landersum enden im Log zwischen der zweiten und dritten dieser
+Meldungen des Kuhstalls; ein Start davor überstand dieselbe Stelle, sicher ist die Ursache also erst nach dem Spieltest.
+- Lage = `floor(v + 8)`, V wie in der Shapes-Datei (nicht `1 − v`). Bei `COLOR_MASK` und `u < 0` kommt die Farbe aus
+  `mGradientMap`, in der Vorgabe Graustufen des Rotkanals (Regel verifiziert am FS22-Shader, V-Richtung am Bild).
+- Der Konverter teilt das Mesh nach Lagen und schreibt jede Lage als einfache Textur mit eigenem Material.
+
+`<decoFoliage>` und `<paintableFoliage>`: Das Spiel liest nur `numChannels` (Vorgabe 4), `numStateChannels` nicht
+(verifiziert an `FoliageSystem.lua`). Steine haben drei Kanäle und brauchen die Angabe.

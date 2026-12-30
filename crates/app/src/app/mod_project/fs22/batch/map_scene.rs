@@ -15,7 +15,7 @@ fn file_ids(xml: &Document, fits: impl Fn(&str) -> bool) -> BTreeSet<String> {
 }
 
 /// `fileId` of a file, new if necessary.
-fn file(xml: &mut Document, name: &str) -> Result<String> {
+pub(super) fn file(xml: &mut Document, name: &str) -> Result<String> {
     if let Some(id) = xml.iter_tag("File").find(|&f| xml.get_raw(f, "filename") == Some(name)).and_then(|f| xml.get_raw(f, "fileId")) {
         return Ok(id.to_owned());
     }

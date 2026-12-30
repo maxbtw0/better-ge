@@ -201,3 +201,16 @@ fn info_layers_stay_readable_for_the_game() {
     assert!(doc.iter_tag("InfoLayer").all(|n| doc.get_raw(n, "runtime") == Some("true")), "{}", doc.write());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The game reads `numChannels` and takes four without it, but the stones only have three.
+#[test]
+fn stones_of_the_plant_lists_keep_their_three_channels() {
+    let (dir, _, mut p) = small_map("stones");
+    let mut stone = p.old_plants[0].clone();
+    (stone.name, stone.single, stone.bits) = ("stone".into(), true, 3);
+    p.old_plants.push(stone);
+    let lists = r#"<map><decoFoliages><decoFoliage layerName="stone" startChannel="0" numStateChannels="4"/></decoFoliages><paintableFoliages><paintableFoliage layerName="stone" startChannel="0" numChannels="4"/></paintableFoliages></map>"#;
+    let text = super::configs::plant_lists(&p, lists);
+    assert_eq!(text.matches(r#"numChannels="3""#).count(), 2, "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

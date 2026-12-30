@@ -1,5 +1,6 @@
 use super::*;
 
+mod arrays;
 mod catalog;
 mod compat;
 mod dependencies;
@@ -988,6 +989,14 @@ impl Plan {
                             .is_some_and(|s| s.contains("colorMask"))
                     }) {
                         log.push(t!("Check – ColorMat materials unchanged.").into());
+                    }
+                    if arrays::any(&xml) {
+                        if shared_binary {
+                            return Err(t!("Shared shapes file with several changes").into());
+                        }
+                        let current = changes.get(&target).cloned().map_or_else(|| fs::read(&binary), Ok)?;
+                        let bytes = arrays::flatten(&mut xml, scene, &current, &source_root, path.parent().unwrap(), old, &mut changes, &mut log)?;
+                        changes.insert(target.clone(), bytes);
                     }
                     if kind == Kind::Building && !shared_binary {
                         let current = changes.get(&target).cloned().map_or_else(|| fs::read(&binary), Ok)?;
