@@ -1,6 +1,6 @@
 # Better GE
 
-**Ein eigenständiger 3D-Editor für den Landwirtschafts-Simulator 25.** Baue Maps, entwickle Fahrzeuge und Gebäude und bearbeite deine Mods direkt im I3D-Format. Better GE verbindet den vertrauten Aufbau des GIANTS Editors mit einer tiefen Blender-Integration und einer offenen Python-API für eigene Werkzeuge.
+**Ein eigenständiger 3D-Editor für den Landwirtschafts-Simulator 25.** Er ersetzt den GIANTS Editor für alle I3Ds: Maps, Fahrzeuge, Gebäude, Geräte und andere Objekte. Better GE verbindet den vertrauten Aufbau des GIANTS Editors mit einer tiefen Blender-Integration und einer offenen Python-API für eigene Werkzeuge.
 
 **Windows** · [Schnellstart](#schnellstart) · [Blender-Bridge](#blender-bridge) · [Werkzeuge](#werkzeuge) · [Python-API](#python-api) · [Ladezeiten](#ladezeiten)
 
@@ -49,7 +49,7 @@ Du kannst aus derselben Blender-Sitzung mehrfach senden. Die Materialvorschau in
 ### Maps und Straßenbau
 
 - **Road Toolkit** · Zeichne den Straßenverlauf als Spline und passe Breite, Belag und Markierungen in der Live-Vorschau an. Ergänze Abbiegestreifen, T- und X-Kreuzungen, Kreisverkehre, Gehwege und Leitplanken. Beim Generieren kannst du das Gelände an die Fahrbahn anpassen.
-- **Asset Browser** · Durchsuche Basisspiel, Mod und eigene Ordner mit Vorschaubildern. Ziehe Modelle direkt in die Map und speichere ganze Objektgruppen als wiederverwendbare Prefabs.
+- **Asset Browser** · Durchsuche Basisspiel, Mod und eigene Ordner mit Vorschaubildern. Ziehe Modelle direkt in die Szene und speichere ganze Objektgruppen als wiederverwendbare Prefabs.
 - **Terrain und Vegetation** · Forme das Gelände, male Bodentexturen und Vegetation oder passe den Boden entlang einer Spline an. So folgt beispielsweise ein Feldweg dem Gelände und bekommt einen passenden Grünstreifen.
 - **Field Toolkit** · Zeichne Feldgrenzen, bearbeite Punkte und lege die Startfrucht fest. Die Feldansicht lässt sich für die Arbeit an der restlichen Map ausblenden.
 - **Map-Prüfung** · Findet schwebende Bäume und Decals, einen fehlenden Startpunkt, Fehler an Verkehrs-Splines und Parkplätzen sowie ungültige Rigid Bodies. Ein Klick zeigt die Stelle.
@@ -82,7 +82,7 @@ Speichere eigene Python-Dateien im Ordner `scripts/` neben der EXE. Sie erschein
 
 Die mitgelieferten Werkzeuge nutzen dieselbe API. Schau dir an, wie sie [Objekte entlang einer Spline verteilen](crates/scripting/scripts/Splines/place_objects_along_spline.py), [Zäune und Stromleitungen spannen](crates/scripting/scripts/Splines/fence_and_power_line.py) oder [entlang einer Spline malen](crates/scripting/scripts/Splines/paint_by_spline.py).
 
-> **Achtung:** Python-Skripte führen Code auf deinem PC aus und können Dateien ändern oder löschen. Dadurch kann es zu Datenverlust kommen. Führe nur Skripte aus, denen du vertraust, und sichere deine Mods. Der eingebaute Schutz (**Einstellungen → Skripte & MCP**) beschränkt Skripte auf den Mod der offenen Map und freigegebene Ordner, ist aber keine vollständige Absicherung.
+> **Achtung:** Python-Skripte führen Code auf deinem PC aus und können Dateien ändern oder löschen. Dadurch kann es zu Datenverlust kommen. Führe nur Skripte aus, denen du vertraust, und sichere deine Mods. Der eingebaute Schutz (**Einstellungen → Skripte & MCP**) beschränkt Skripte auf den Mod der offenen I3D und freigegebene Ordner, ist aber keine vollständige Absicherung.
 
 ### KI-Programme (MCP)
 
@@ -98,9 +98,9 @@ Mit `--write --python` bietet der Server die Kamerawerkzeuge sowie `api_referenc
 
 **Mit geöffnetem Editor**
 
-Claude Code, Claude Desktop und andere Programme mit MCP können über die Python-API an der offenen Map arbeiten. Schalte den Server unter **Einstellungen → Skripte & MCP** ein und kopiere dort den Befehl zum Einrichten. Better GE muss dabei laufen.
+Claude Code, Claude Desktop und andere Programme mit MCP können über die Python-API an der offenen I3D arbeiten. Schalte den Server unter **Einstellungen → Skripte & MCP** ein und kopiere dort den Befehl zum Einrichten. Better GE muss dabei laufen.
 
-> **Achtung:** Die KI kann damit Code in Better GE ausführen, die Map ändern und Dateien im Mod-Ordner überschreiben oder löschen. Lege vorher eine Sicherung an. Jeder Aufruf ist ein Undo-Schritt, Änderungen an Dateien nimmt Strg+Z aber nicht zurück.
+> **Achtung:** Die KI kann damit Code in Better GE ausführen, die I3D ändern und Dateien im Mod-Ordner überschreiben oder löschen. Lege vorher eine Sicherung an. Jeder Aufruf ist ein Undo-Schritt, Änderungen an Dateien nimmt Strg+Z aber nicht zurück.
 
 [API im Quellcode](crates/scripting/src/api.rs) · [Funktionen nach Themen](crates/scripting/src/api) · [Alle Standardskripte](crates/scripting/scripts)
 

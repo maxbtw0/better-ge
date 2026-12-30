@@ -165,7 +165,7 @@ impl MapDocument {
             MapFile::ModDesc => return Err(err(t!("The modDesc.xml belongs to the mod of the i3d"))),
         };
         if let Some(old) = slot.as_ref().filter(|f| f.dirty) {
-            return Err(err(t!("{} has unsaved changes. Please save the map first", old.path.display())));
+            return Err(err(t!("{} has unsaved changes. Please save the I3D first", old.path.display())));
         }
         if let Some(old) = slot.replace(file) {
             self.drop_xml_history(&file_key(&old.path));
@@ -215,7 +215,7 @@ impl MapDocument {
     /// geladene aus dem Spielordner wird mit ihrem Inhalt übernommen.
     pub fn create_placeables_file(&mut self) -> Result<PathBuf> {
         self.load_map_files();
-        let i3d = self.path().ok_or_else(|| err(t!("Please save the map first")))?;
+        let i3d = self.path().ok_or_else(|| err(t!("Please save the I3D first")))?;
         let old = self.map_file(MapFile::Placeables);
         if old.is_some_and(|f| !self.is_read_only(f)) {
             return Err(err(t!("The map already has a placeables.xml")));

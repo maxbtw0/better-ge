@@ -3,7 +3,8 @@
 Stand: 2026-12-08. **[E]** = entschieden · **[V]** = Vorschlag, noch zu bestätigen · **[?]** = offene Frage.
 
 ## Ziele
-- Editor für GIANTS-Engine-Maps (FS25), funktional wie der GIANTS Editor (GE), erweitert nach eigenen Bedürfnissen.
+- Vollwertiger Ersatz für den GIANTS Editor (GE, FS25): I3Ds aller Art, also Maps, Fahrzeuge, Gebäude und andere Objekte.
+  Funktional wie der GE, erweitert nach eigenen Bedürfnissen.
 - Verlustfreies Laden/Speichern aller Formate (siehe `docs/format/`), GE soll unsere Dateien nicht von seinen unterscheiden.
 - Viewport: **stabile 60 FPS** bei vollständiger Szene. mapUS: 3.004 Meshes / 1,33 Mio. Dreiecke, 86.053 Shape-Instanzen
   = 33 Mio. Dreiecke, + 16.465 ReferenceNodes (467 Dateien: Bäume, Placeables), + Terrain 4096², + Foliage (Mio. Instanzen).
@@ -116,7 +117,7 @@ Referenz-Layout: `docs/reference/giants-editor-layout.png`.
   on Terrain“, „Check Clip Distances“ (GE `checkClipDistances.lua`, mit Fenster statt Konfigurationsvariablen) und aus
   den Skripten des Nutzers „Random Rotation“, „Make Visible (incl. Children)“ (`Visibility.lua`), „Set Clip Distance“
   (`Clip.lua`) und „Array Tool“ (`Array.lua`, erweitert nach Blenders Array-Modifier).
-- **Schutz** (`crates/scripting/src/sandbox.rs`): Skripte und Konsole schreiben nur in den Mod der offenen Map, die Ordner
+- **Schutz** (`crates/scripting/src/sandbox.rs`): Skripte und Konsole schreiben nur in den Mod der offenen I3D, die Ordner
   von Better GE, Temp und freigegebene Ordner; keine Prozesse, kein Netzwerk, keine Registry, kein `ctypes`. Umgesetzt mit
   Audit-Hooks von Python. Funktionen der API, die selbst Dateien lesen oder schreiben, rufen vorher `check_read` bzw.
   `check_write` auf, **auch jede neue**. Abschaltbar unter Einstellungen → Skripte & MCP. Kein vollständiger Schutz gegen

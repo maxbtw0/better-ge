@@ -75,8 +75,8 @@ impl Source {
     fn hint(self) -> &'static str {
         match self {
             Source::Basegame => t!("Everything you can buy in the game, plus the props and buildings of the base game maps"),
-            Source::Mod => t!("Prefabs, placeables and all other i3ds in the folder of the open map"),
-            Source::Folder => t!("Your own asset folder for all maps. Subfolders become categories."),
+            Source::Mod => t!("Prefabs, placeables and all other i3ds in the folder of the open I3D"),
+            Source::Folder => t!("Your own asset folder for all I3Ds. Subfolders become categories."),
         }
     }
 }
@@ -539,7 +539,7 @@ fn tiles(ui: &mut egui::Ui, st: &mut AssetBrowserState, slot: &mut AssetDrop, mu
             } else {
                 match st.source {
                     Source::Basegame => t!("No game files found. The game folder is set in the settings."),
-                    Source::Mod if listing.key.is_none() => t!("Save the map first. Then the i3ds from its folder appear here."),
+                    Source::Mod if listing.key.is_none() => t!("Save the I3D first. Then the i3ds from its folder appear here."),
                     Source::Mod => t!("There are no other i3ds in the mod yet. “Save selection…” creates a prefab."),
                     Source::Folder => t!("The asset folder is empty. Put i3ds into it or save a selection there."),
                 }
@@ -715,7 +715,7 @@ fn footer(ui: &mut egui::Ui, st: &mut AssetBrowserState, open: Option<&mut OpenM
             }
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let hint = t!("On: the map links to the file, changes to it apply everywhere. Off: the objects are copied into the map and can be edited there.");
+            let hint = t!("On: the I3D links to the file, changes to it apply everywhere. Off: the objects are copied into the I3D and can be edited there.");
             if ui.checkbox(&mut st.settings.reference, t!("As reference")).on_hover_text(hint).changed() {
                 st.settings_changed = true;
             }

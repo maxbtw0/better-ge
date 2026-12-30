@@ -358,7 +358,7 @@ fn textures(model: &Model, options: &Options, target: &Target, used: &[bool], wa
         return Ok((Files::new(), 0));
     }
     let Some(base) = &target.map_dir else {
-        return invalid(t!("Please save the map first: the textures of the model are placed next to the map"));
+        return invalid(t!("Please save the I3D first: the textures of the model are placed next to the I3D"));
     };
     let stem = file_stem(&model.name);
     let dir = base.join(scene::asset_catalog::INSTALL_DIR).join(&stem);

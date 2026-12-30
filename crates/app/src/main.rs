@@ -1,4 +1,4 @@
-//! Better GE – Editor für GIANTS-Engine-Maps (FS25).
+//! Better GE – Editor für GIANTS-I3Ds (FS25): Maps, Fahrzeuge, Gebäude und mehr.
 //!
 //! Aufruf: `betterGE [--backend dx12|vulkan|auto] [--no-vsync] [--camera x,y,z,yaw,pitch] [--bench s] [map.i3d]`
 //! (`--camera`: Startkamera nach dem Laden statt `persp`, Winkel in Grad – für Benchmarks/Screenshots;

@@ -235,7 +235,7 @@ pub(crate) fn with_context<R>(mut ctx: Context<'_>, f: impl FnOnce() -> R) -> R 
 fn ctx<R>(f: impl FnOnce(&mut Context<'_>) -> PyResult<R>) -> PyResult<R> {
     let p = CTX.with(|c| c.get());
     if p.is_null() {
-        return Err(PyRuntimeError::new_err("Better GE: no map open in the current Python context"));
+        return Err(PyRuntimeError::new_err("Better GE: no I3D open in the current Python context"));
     }
     // SAFETY: gesetzt von `with_context` für die Dauer des Skriptlaufs (gleicher Thread, keine Rekursion).
     f(unsafe { &mut *p })

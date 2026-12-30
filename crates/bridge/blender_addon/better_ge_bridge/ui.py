@@ -105,7 +105,7 @@ def _library_items(self, context):
 class BGE_OT_pick_material(bpy.types.Operator):
     bl_idname = "bge.pick_material"
     bl_label = "Material from Better GE"
-    bl_description = "Assign a material of the map (edit mode: to the selected faces, otherwise to the active slot)"
+    bl_description = "Assign a material of the I3D (edit mode: to the selected faces, otherwise to the active slot)"
     bl_property = "material"
     material: EnumProperty(name="Material", items=_library_items)
 

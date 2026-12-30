@@ -66,7 +66,7 @@ impl BlenderLink {
     /// Neue Map geöffnet: laufende Sitzung beenden (Rückpakete gehören zur alten Map).
     pub fn reset(&mut self) {
         if self.session.take().is_some() {
-            tracing::info!("{}", t!("Blender session ended (another map opened)"));
+            tracing::info!("{}", t!("Blender session ended (another I3D opened)"));
         }
         self.plan = None;
         self.plan_error = None;
@@ -269,7 +269,7 @@ impl BlenderLink {
             }
             Err(bridge::BridgeError::Stale) => {
                 // Map wurde zwischendurch geändert: neu vergleichen
-                tracing::warn!("{}", t!("Map was changed since the comparison – comparing the return package again"));
+                tracing::warn!("{}", t!("I3D was changed since the comparison – comparing the return package again"));
                 self.last_poll = f64::MIN;
                 false
             }

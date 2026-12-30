@@ -237,7 +237,7 @@ Ergebnis: (2026-12-15, Nutzertest) ✅ „funktioniert soweit ohne Probleme“. 
 pixelweise Vergleich nach einem GE-Speichern (Punkt 3) steht noch aus.
 
 ## T14_shader (Bildvergleich der übersetzten Shader)
-Erzeugt mit `python research/make_test14.py [Mod-Ordner]` nach `tests/T14_shader`. Jede i3d enthält die Kamera `persp`
+Die Szenen liegen in `tests/T14_shader` (das Skript dazu ist nicht mehr im Repo). Jede i3d enthält die Kamera `persp`
 (GE und Better GE öffnen damit dieselbe Ansicht), dieselbe Sonne und fünf Referenzkugeln ohne Custom-Shader: weiß matt,
 grau matt, grau glänzend, rot, Chrom. Über sie lassen sich Helligkeit und Umgebungslicht angleichen, übrig bleiben
 Unterschiede der Shader. Texturen und Shader per `$data` aus dem Basegame → **im GE nicht speichern**, nur ansehen.

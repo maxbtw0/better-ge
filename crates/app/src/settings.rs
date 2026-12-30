@@ -753,7 +753,7 @@ impl SettingsWindow {
                     (&mut s.triangles, t!("Triangles"), t!("Of the selected object and with its subtree, as in the GIANTS Editor.")),
                     (&mut s.vertices, t!("Vertices"), t!("Of the selected object and with its subtree, as in the GIANTS Editor.")),
                     (&mut s.objects, t!("Objects"), t!("Number of shapes with a mesh.")),
-                    (&mut s.scene, t!("Whole scene"), t!("Additional column with the totals of the map including loaded references, without terrain and foliage.")),
+                    (&mut s.scene, t!("Whole scene"), t!("Additional column with the totals of the I3D including loaded references, without terrain and foliage.")),
                     (&mut s.camera, t!("Camera position"), t!("X, Y and Z of the camera.")),
                     (&mut s.rendering, t!("Renderer"), t!("Drawn instances, draw calls, triangles and culling time of the current image.")),
                     (&mut s.foliage, t!("Foliage"), t!("Drawn plants, cells and computing time.")),
@@ -996,7 +996,7 @@ impl SettingsWindow {
                 Err(e) => widgets::callout(ui, theme, icons::WARNING, &e),
             }
         });
-        widgets::callout(ui, theme, icons::INFO, t!("The base game is only read; saving into this folder is blocked. Referenced i3ds of an open map follow only after reopening."));
+        widgets::callout(ui, theme, icons::INFO, t!("The base game is only read; saving into this folder is blocked. Referenced i3ds of an open I3D follow only after reopening."));
         let d = &mut self.draft;
         card(ui, theme, "Farming Simulator 22", |ui| {
             ui.label(t!("Game folder for converting FS22 mods (optional)"));

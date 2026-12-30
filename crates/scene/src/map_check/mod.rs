@@ -391,7 +391,7 @@ impl MapCheck {
         let surfaces = std::mem::take(&mut self.surfaces);
         let total = self.items.len().max(1);
         for (i, item) in self.items.iter_mut().enumerate() {
-            if i % 64 == 0 && !progress(0.3 + 0.3 * i as f32 / total as f32, t!("Meshes of the map")) {
+            if i % 64 == 0 && !progress(0.3 + 0.3 * i as f32 / total as f32, t!("Meshes of the I3D")) {
                 return None;
             }
             item.probe(&surfaces, None);

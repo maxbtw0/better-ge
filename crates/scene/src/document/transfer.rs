@@ -85,7 +85,7 @@ impl MapDocument {
             return self.import_at(file, node, reference, Some(position), label);
         }
         if self.path().is_none() {
-            return Err(SceneError::Invalid(t!("Please save the map first: the files of the asset are copied next to the map").into()));
+            return Err(SceneError::Invalid(t!("Please save the I3D first: the files of the asset are copied next to the I3D").into()));
         }
         let target = self.base_dir().join(crate::asset_catalog::INSTALL_DIR);
         let installed = crate::asset_files::install(file, &target, &self.paths)?;
@@ -192,7 +192,7 @@ impl MapDocument {
             return Err(SceneError::ProtectedPath(file.to_path_buf()));
         }
         if self.path().is_some_and(|p| same_file(p, file)) || self.files().iter().any(|f| same_file(&f.path, file)) {
-            return Err(SceneError::Invalid(t!("This file belongs to the open map. Please choose another name").into()));
+            return Err(SceneError::Invalid(t!("This file belongs to the open I3D. Please choose another name").into()));
         }
         let inside = self.path().and_then(crate::asset_catalog::project_dir).is_some_and(|p| crate::paths::contains(&p, file));
         let dir = file.parent().ok_or_else(|| SceneError::Invalid(t!("Target folder missing").into()))?;

@@ -341,7 +341,7 @@ pub fn scripts(map: &MapDocument) -> Vec<String> {
 /// Legt ein Skript aus der Vorlage an und gibt seinen Pfad relativ zur Map zurück. Vorhandene bleiben unberührt.
 pub fn new_script(map: &MapDocument, name: &str) -> Result<String, String> {
     if map.path().is_none() {
-        return Err(t!("Please save the map first: the script is placed next to it").into());
+        return Err(t!("Please save the I3D first: the script is placed next to it").into());
     }
     let clean: String = name.trim().chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
     let base = if clean.is_empty() { "rule".to_string() } else { clean };

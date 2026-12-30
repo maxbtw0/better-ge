@@ -16,7 +16,7 @@ impl SettingsWindow {
             widgets::warning(ui, theme, t!("Python scripts run code on this PC and can change, overwrite and delete files. That can cause data loss. Only run scripts you trust and keep backups of your mods."));
             ui.add_space(6.0);
             let mut on = d.script_protection;
-            let description = t!("Scripts and the Python console only write to the mod of the open map, the folders of Better GE, the temp folder and the folders below. No other programs, no network, no registry. The base game stays read-only.");
+            let description = t!("Scripts and the Python console only write to the mod of the open I3D, the folders of Better GE, the temp folder and the folders below. No other programs, no network, no registry. The base game stays read-only.");
             if toggle_row(ui, theme, &mut on, t!("Protect against harmful scripts"), description).changed() {
                 if on {
                     d.script_protection = true;
@@ -50,10 +50,10 @@ impl SettingsWindow {
             }
         });
         card(ui, theme, t!("MCP server for AI programs"), |ui| {
-            widgets::warning(ui, theme, t!("Through the MCP server an AI program can run Python code in Better GE, change the open map and change or delete files in the mod folder and the allowed folders. That can cause data loss. Keep backups and check what the AI wants to run."));
+            widgets::warning(ui, theme, t!("Through the MCP server an AI program can run Python code in Better GE, change the open I3D and change or delete files in the mod folder and the allowed folders. That can cause data loss. Keep backups and check what the AI wants to run."));
             ui.add_space(6.0);
             let mut on = d.mcp;
-            let description = t!("Claude Code, Claude Desktop and other programs with MCP can then work on the open map. Every call is one undo step and appears in the log. The protection always applies here, and files outside the mod, the base game and the allowed folders cannot be read either.");
+            let description = t!("Claude Code, Claude Desktop and other programs with MCP can then work on the open I3D. Every call is one undo step and appears in the log. The protection always applies here, and files outside the mod, the base game and the allowed folders cannot be read either.");
             if toggle_row(ui, theme, &mut on, t!("Turn on MCP server"), description).changed() {
                 if on {
                     self.risk = Some(Risk::Mcp);
@@ -93,7 +93,7 @@ impl SettingsWindow {
             ),
             Risk::Mcp => (
                 t!("Turn on MCP server?"),
-                t!("Connected AI programs can then run Python code in Better GE, change the map and overwrite or delete files of your mod. Texts in maps or mods from others could mislead the AI. Save a backup first; file changes cannot be undone with Ctrl+Z."),
+                t!("Connected AI programs can then run Python code in Better GE, change the I3D and overwrite or delete files of your mod. Texts in I3Ds or mods from others could mislead the AI. Save a backup first; file changes cannot be undone with Ctrl+Z."),
                 t!("Turn on##mcp"),
             ),
         };

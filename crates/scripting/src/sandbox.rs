@@ -6,7 +6,7 @@
 //!
 //! | Zugriff | Schreiben | Lesen | Prozesse, Netzwerk, Registry, `ctypes` |
 //! |---|---|---|---|
-//! | [`Access::Protected`] (Skripte, Konsole) | Mod der offenen Map, Nutzerordner, Temp, freigegebene Ordner | alle Laufwerke | nein |
+//! | [`Access::Protected`] (Skripte, Konsole) | Mod der offenen I3D, Nutzerordner, Temp, freigegebene Ordner | alle Laufwerke | nein |
 //! | [`Access::Remote`] (MCP) | wie oben ohne Temp und Nutzerskripte | zusätzlich nur Basegame und Python | nein, auch keine Threads |
 //! | [`Access::Full`] (Schutz abgeschaltet) | alles | alles | ja |
 //!
@@ -285,7 +285,7 @@ fn write_error(p: &Policy, path: &Path, api: bool) -> Option<String> {
         return denied("the base game is read-only");
     }
     let Some(rest) = t.below(&p.write).or_else(|| if api { t.below(&p.api_write) } else { None }) else {
-        return denied("outside the mod folder of the open map and the allowed folders");
+        return denied("outside the mod folder of the open I3D and the allowed folders");
     };
     // `.git/hooks`, `.vscode` und ähnliche Ordner führen andere Programme aus.
     if rest.split('/').any(|part| part.starts_with('.')) {

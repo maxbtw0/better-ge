@@ -79,7 +79,7 @@ impl Dialog {
             None => Some(t!("Reading file …").into()),
             Some(Err(_)) => Some(t!("File cannot be read").into()),
             Some(Ok((_, s))) if s.images > 0 && self.options.textures && !saved => {
-                Some(t!("Please save the map first for the textures").into())
+                Some(t!("Please save the I3D first for the textures").into())
             }
             Some(Ok(_)) => None,
         }
@@ -196,7 +196,7 @@ impl Dialog {
         });
         group(ui, theme, t!("Textures"), |ui| {
             ui.checkbox(&mut o.textures, t!("Import textures"))
-                .on_hover_text(t!("Converts the images to DDS and puts them under assets next to the map. Without textures the material colors remain."));
+                .on_hover_text(t!("Converts the images to DDS and puts them under assets next to the I3D. Without textures the material colors remain."));
             ui.add_enabled_ui(o.textures, |ui| {
                 form_row(ui, LABEL, t!("Largest edge"), t!("Larger images are scaled down. This saves graphics memory in the game."), |ui| {
                     let sizes = SIZES.map(|v| (v, t!("{v} pixels")));

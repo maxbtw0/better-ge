@@ -472,7 +472,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut ViewportState, theme: &Theme, open: Option
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(t!("No I3D loaded")).strong().size(theme.font_size + 3.0));
                 ui.add_space(4.0);
-                ui.button(t!("{}  Open map…", icons::FOLDER_OPEN)).on_hover_text(keys.text(Command::Open)).clicked()
+                ui.button(t!("{}  Open I3D…", icons::FOLDER_OPEN)).on_hover_text(keys.text(Command::Open)).clicked()
             })
             .inner;
     }
@@ -842,7 +842,7 @@ mod tests {
         };
         let initial = run(Vec::new());
         let pos = initial.shapes.iter().find_map(|clipped| match &clipped.shape {
-            egui::Shape::Text(text) if text.galley.text().contains("Open map") => Some(text.visual_bounding_rect().center()),
+            egui::Shape::Text(text) if text.galley.text().contains("Open I3D") => Some(text.visual_bounding_rect().center()),
             _ => None,
         }).expect("Öffnen-Schaltfläche im leeren Viewport");
         let click = |pressed| egui::Event::PointerButton {

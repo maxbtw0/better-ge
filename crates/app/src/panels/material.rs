@@ -743,7 +743,7 @@ fn material_grid(
                 }
             }
             None => {
-                ui.label(RichText::new(t!("– (no mesh of this map or shapes version < 9)")).color(weak));
+                ui.label(RichText::new(t!("– (no mesh of this I3D or shapes version < 9)")).color(weak));
             }
         }
         ui.end_row();

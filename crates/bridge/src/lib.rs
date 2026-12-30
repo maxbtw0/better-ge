@@ -35,7 +35,7 @@ pub enum BridgeError {
     Package(String),
     #[error("{}", t!("Nothing to export"))]
     Nothing,
-    #[error("{}", t!("The map was changed since the comparison"))]
+    #[error("{}", t!("The I3D was changed since the comparison"))]
     Stale,
     #[error("{0}")]
     Scene(#[from] scene::SceneError),

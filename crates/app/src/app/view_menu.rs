@@ -293,7 +293,7 @@ impl App {
                 close(ui, torn);
             }
         } else {
-            ui.label(RichText::new(t!("No map loaded")).weak());
+            ui.label(RichText::new(t!("No I3D loaded")).weak());
         }
         if ui.button(t!("{} Reset camera", icons::CROSSHAIR)).clicked() {
             self.panels.viewport.camera = EditorCamera::default();

@@ -124,7 +124,7 @@ fn system_exit_ends_normally_and_api_outside_run_fails() {
     // Aus einem anderen Thread gibt es keinen Zugriff auf die Map.
     let src = "import threading, betterGE as ge\nr = []\ndef f():\n    try: ge.getRootNodes()\n    except RuntimeError as e: r.append(str(e))\nt = threading.Thread(target=f)\nt.start(); t.join()\nprint(r[0])";
     let out = run(&script(src), Context { map: &mut map, terrain_height: None }).unwrap();
-    assert_eq!(out.lines, ["Better GE: no map open in the current Python context"]);
+    assert_eq!(out.lines, ["Better GE: no I3D open in the current Python context"]);
 }
 
 #[test]
@@ -199,7 +199,7 @@ fn console_keeps_variables_and_displays_expressions_without_a_map() {
     let run = shell.submit("for i in range(2):\n    print(i)", None).unwrap().unwrap();
     assert_eq!(run.lines, ["0", "1"]);
     assert_eq!(shell.submit("x = i + 2\nx * 4", None).unwrap().unwrap().lines, ["12"]);
-    assert!(shell.submit("ge.getSelected()", None).unwrap().unwrap_err().message.contains("no map open"));
+    assert!(shell.submit("ge.getSelected()", None).unwrap().unwrap_err().message.contains("no I3D open"));
     assert_eq!(shell.submit("x", None).unwrap().unwrap().lines, ["3"]);
 }
 

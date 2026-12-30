@@ -423,7 +423,7 @@ impl MapDocument {
             return Ok(self.portable_filename(&self.base_dir(), &path, self));
         }
         if self.path().is_none() {
-            return Err(SceneError::Invalid(t!("Please save the map first: own objects are copied next to the map").into()));
+            return Err(SceneError::Invalid(t!("Please save the I3D first: own objects are copied next to the I3D").into()));
         }
         let target = self.base_dir().join(crate::asset_catalog::INSTALL_DIR);
         let installed = crate::asset_files::install(&path, &target, self.path_config())?;

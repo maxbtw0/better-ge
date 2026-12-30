@@ -356,7 +356,7 @@ impl Setup {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         match self.page {
             Page::Welcome => {
-                heading(ui, t!("Welcome to {APP}"), t!("The editor for your Farming Simulator maps."));
+                heading(ui, t!("Welcome to {APP}"), t!("The editor for your Farming Simulator maps, vehicles and buildings."));
                 ui.label(t!("Language"));
                 ui.horizontal(|ui| {
                     for l in [Language::German, Language::English] {

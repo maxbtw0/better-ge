@@ -1,10 +1,13 @@
 # Better GE
 
-Eigener Editor für GIANTS-Engine-Maps (Farming Simulator 25), funktional angelehnt an den GIANTS Editor,
-aber nach den Bedürfnissen des Nutzers. Kommunikation mit dem Nutzer: Deutsch.
+Vollwertiger Ersatz für den GIANTS Editor (GE) im Farming Simulator 25: bearbeitet I3Ds aller Art, also Maps, Fahrzeuge,
+Gebäude, Geräte und andere Objekte samt den Mods dazu. Funktional angelehnt an den GE, aber nach den Bedürfnissen des Nutzers.
+Kein reiner Map-Editor: In Texten und Doku „I3D“ schreiben, „Map“ nur bei Dingen, die es nur auf Maps gibt (Terrain, Felder, Straßen).
+Kommunikation mit dem Nutzer: Deutsch.
 
 ## Stand
-Phase 0 (Formate) abgeschlossen, **Phase 1/2 (Rust-Backend + Editor-App)** in Arbeit (siehe `ROADMAP.md`). Erkenntnisse zum Binärformat stehen in
+Phase 0 (Formate) abgeschlossen, Backend, Editor-App und Werkzeuge laufen und werden ausgebaut. Offene Punkte: `docs/aufgaben.md`,
+Planung im Großen: `ROADMAP.md` und `ROADMAP-CONVERTER.md` (FS22 → FS25). Erkenntnisse zum Binärformat stehen in
 `docs/format/`. Jede Behauptung dort ist als **verifiziert** (Roundtrip/GE-Test) oder **Hypothese** markiert.
 
 Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python-API).
@@ -29,8 +32,9 @@ Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python
 - `research/anim/` – Leser/Schreiber für `.i3d.anim`, Prüfung mit `research/anim_check.py`.
 - `research/i3dxml/` – verlustfreier i3d-XML-Reader/Writer + kanonische GE-Formatregeln.
 - `research/*.py` – Analyse-/Verifikationsskripte (scan_all = Shapes-Sweep übers Basegame, terrain_roundtrip, gdm_roundtrip).
+- `crates/app/src/headless/` – Betrieb ohne Fenster: CLI, Sitzungen und eigenständiger MCP-Server (`docs/headless.md`).
 - `samples/` – aus dem Basegame kopierte Referenzdateien (gitignored).
-- `tests/<Tn_name>/` – generierte Testmaps, die der Nutzer im GIANTS Editor öffnet. Protokoll: `docs/ge-tests.md`.
+- `tests/<Tn_name>/` – generierte Testszenen (Maps, Fahrzeuge, Gebäude, Materialien), die der Nutzer im GIANTS Editor öffnet. Protokoll: `docs/ge-tests.md`.
 
 ## Arbeitsweise
 - Editor-Skripte (Menü „Skripte“) werden in **Python** geschrieben, nicht in Rust: eingebaute unter
@@ -47,8 +51,8 @@ Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python
   Fremde, nicht committete Änderungen im Arbeitsbaum als eigenen Commit davon trennen.
 - Vom Nutzer gemeldete Bugs: zuerst roter Regressionstest, dann Fix.
 - Jede Formathypothese wird zuerst per **Byte-Roundtrip** geprüft (parse → write → identisch zum Original),
-  danach – wenn es um Semantik geht – per Testmap im GIANTS Editor durch den Nutzer.
-- Testmaps immer in eigenen Ordnern unter `tests/`, Originale nie überschreiben.
+  danach – wenn es um Semantik geht – per Testszene im GIANTS Editor durch den Nutzer.
+- Testszenen immer in eigenen Ordnern unter `tests/`, Originale nie überschreiben.
 - **Basegame** (`C:/Program Files (x86)/Steam/steamapps/common/Farming Simulator 25`) nur lesen/kopieren, nie verändern.
   Achtung: GE-Speichern einer i3d mit `$data`-Pfaden schreibt ins Basegame! Vor Speichertests Pfade lokal umbiegen.
 - Ausführen: `cd research && python -m i3dshapes.roundtrip ../mapUS.i3d.shapes`
@@ -60,7 +64,7 @@ Architektur/Tech-Stack: `docs/architecture.md` (Rust, wgpu, egui-Docking, Python
   `i18n::tr` übersetzt. Die deutsche Fassung kommt nach `crates/i18n/locales/de.json`. `cargo test -p i18n` meldet fehlende
   und verwaiste Übersetzungen.
 - Gleicher englischer Text mit verschiedener Bedeutung: Zusatz `t!("Back##side")`, wird nicht angezeigt.
-- Gespeicherte Werte (Config, Map, Caches) und Vergleiche nie aus übersetztem Text bilden.
+- Gespeicherte Werte (Config, I3D, Caches) und Vergleiche nie aus übersetztem Text bilden.
 - **Python-Skripte** sind samt Name, Texten und Kommentaren nur Englisch, ebenso die Fehlermeldungen der Skript-API.
 - Das **Log** ist immer englisch: Meldungen aus `t!` übersetzt `i18n::english` in `logging.rs` zurück.
 

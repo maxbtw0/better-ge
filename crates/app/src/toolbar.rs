@@ -345,7 +345,7 @@ impl ToolbarContext {
 
     fn disabled_tooltip(&self, item: &ToolbarItem) -> String {
         let why = if self.loading {
-            t!("Map is loading")
+            t!("I3D is loading")
         } else if matches!(item, PlaceOnTerrain | Duplicate | Group | Hide) && self.has_map {
             t!("select an object first")
         } else if *item == Wireframe && self.has_map {
@@ -355,7 +355,7 @@ impl ToolbarContext {
         } else if *item == TransferAttributes && self.has_map {
             t!("select the source first")
         } else {
-            t!("no map open")
+            t!("no I3D open")
         };
         format!("{} – {why}", item.label())
     }

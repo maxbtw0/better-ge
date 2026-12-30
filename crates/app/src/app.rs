@@ -1522,7 +1522,7 @@ impl BetterGeApp {
 
     fn start_load(&mut self, ctx: &egui::Context, path: PathBuf) {
         if self.load_job.is_some() {
-            tracing::warn!("{}", t!("A map is already being loaded"));
+            tracing::warn!("{}", t!("An I3D is already being loaded"));
             return;
         }
         tracing::info!("{}", t!("Loading {}", path.display()));
@@ -1599,7 +1599,7 @@ impl BetterGeApp {
         let lt = map.load_timings();
         tracing::info!(
             success = true,
-            "{}", t!("Map loaded: {} – {} nodes, {} meshes ({:.2} M triangles), {} instances",
+            "{}", t!("I3D loaded: {} – {} nodes, {} meshes ({:.2} M triangles), {} instances",
             path.map_or_else(|| t!("New I3D").into(), |p| p.display().to_string()),
             map.node_count(),
             geometry.meshes.len(),
@@ -1779,7 +1779,7 @@ impl BetterGeApp {
             Err(e) => {
                 tracing::error!("{}", t!("Saving failed: {e}"));
                 self.error_dialog = Some(match e {
-                    SceneError::ProtectedPath(p) => t!("Saving refused: {}\n\nThe target is inside the base game directory (write-protected). Please use “Save as…” to save to a folder of your own.\n\nIf it concerns a density map or info layer (.gdm/.grle) with a $data path: copy the file into the map folder and point the <File> path in the i3d to the copy.",
+                    SceneError::ProtectedPath(p) => t!("Saving refused: {}\n\nThe target is inside the base game directory (write-protected). Please use “Save as…” to save to a folder of your own.\n\nIf it concerns a density map or info layer (.gdm/.grle) with a $data path: copy the file into the folder of the I3D and point the <File> path in the i3d to the copy.",
                         p.display()
                     ),
                     e => e.to_string(),
@@ -2230,7 +2230,7 @@ impl BetterGeApp {
             let inst = (o.sync.instances.len() * std::mem::size_of::<render::Instance>()) as u64;
             tracing::info!(
                 success = st.missing == 0 && st.failed == 0,
-                "{}", t!("References loaded: {} files in {:.2} s ({} missing, {} errors), {} meshes, {:.2} M triangles, {} reference instances; arena {:.0} MB, instance data {:.1} MB; map total {:.2} s",
+                "{}", t!("References loaded: {} files in {:.2} s ({} missing, {} errors), {} meshes, {:.2} M triangles, {} reference instances; arena {:.0} MB, instance data {:.1} MB; I3D total {:.2} s",
                 st.loaded,
                 st.load_seconds.unwrap_or(0.0),
                 st.missing,

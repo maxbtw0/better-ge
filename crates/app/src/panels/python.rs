@@ -172,7 +172,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut State, open: Option<&mut OpenMap>, theme: 
                 ui.label(RichText::new("import betterGE as ge").monospace().weak())
                     .on_hover_text(t!("Already imported"));
                 if open.is_none() {
-                    ui.weak(t!("Open a map for the editor API."));
+                    ui.weak(t!("Open an I3D for the editor API."));
                 }
                 for (kind, line) in &st.output {
                     let text = RichText::new(line).monospace();

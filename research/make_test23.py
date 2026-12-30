@@ -12,14 +12,31 @@ Acht Zeilen mit je zwölf Feldern (oben nach unten), jedes Feld hat einen bekann
 
 Aufruf im Repo-Wurzelordner: python research/make_test23.py (braucht tests/T14_shader)
 """
-import os, re, sys
+import math, os, re, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(__file__))
 from i3dshapes import container, write  # noqa: E402
-from make_test14 import OPTS, look, sun  # noqa: E402
+
+# Normal-Flags: Normalen, vier UV-Sätze, Vertexfarbe, Tangenten
+OPTS = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x80
 
 OUT = "tests/T23_debug"
 COLS, STEP, SIZE, EYE = 12, 0.85, 0.7, 6.8
+
+
+def look(eye, target):
+    """`persp` an `eye` mit Blick auf `target` (Blickrichtung = Ry(yaw) * Rx(pitch) * -Z)."""
+    d = np.subtract(target, eye).astype(float)
+    d /= np.linalg.norm(d)
+    pitch, yaw = math.degrees(math.asin(d[1])), math.degrees(math.atan2(-d[0], -d[2]))
+    return (f'<Camera name="persp" translation="{eye[0]:g} {eye[1]:g} {eye[2]:g}" rotation="{pitch:.4f} {yaw:.4f} 0" '
+            f'visibility="false" nodeId="{{id}}" fov="60" nearClip="0.01" farClip="6000" orthographicHeight="10"/>')
+
+
+def sun(yaw):
+    return (f'<Light name="sun" translation="0 50 0" rotation="-47 {yaw:g} 0" nodeId="{{id}}" type="directional" color="1 1 1" '
+            'emitDiffuse="true" emitSpecular="true" castShadowMap="true" depthMapBias="0.001" depthMapSlopeScaleBias="2" '
+            'depthMapSlopeClamp="0.001" depthMapResolution="2048" shadowFarDistance="60" shadowExtrusionDistance="50" range="1000"/>')
 
 
 def quad(shape_id, n=1, uv_scale=1.0, color=(1, 1, 1, 1)):

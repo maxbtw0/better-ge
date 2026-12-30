@@ -263,7 +263,7 @@ fn unsaved_map_needs_saving_only_for_textures() {
     let model = read(&fixture("scene.glb")).unwrap();
     let target = Target { map_dir: None, ..Target::of(&map) };
     let err = prepare(&model, &Options::default(), &target).err().unwrap().to_string();
-    assert!(err.contains("save the map"), "{err}");
+    assert!(err.contains("save the I3D"), "{err}");
     assert!(prepare(&model, &Options { textures: false, ..Default::default() }, &target).is_ok());
 }
 
