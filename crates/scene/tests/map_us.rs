@@ -175,7 +175,7 @@ fn map_us_save_identity() {
     let out2 = dir.join("b/mapUS.i3d");
     std::fs::create_dir_all(out2.parent().unwrap()).unwrap();
     let rep = m
-        .save_with(&out2, &SaveOptions { persp: Some((Vec3::new(100.0, 50.5, -20.25), Vec3::new(-30.0, 45.0, 0.0))) })
+        .save_with(&out2, &SaveOptions { persp: Some((Vec3::new(100.0, 50.5, -20.25), Vec3::new(-30.0, 45.0, 0.0))), ..Default::default() })
         .unwrap();
     let a = String::from_utf8_lossy(&original).into_owned();
     let saved = std::fs::read(&out2).unwrap();

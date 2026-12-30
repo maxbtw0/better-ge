@@ -13,7 +13,7 @@
 //! map.execute(Command::Rename { node, name: "sun2".into() })?;
 //! let changes = map.take_changes(); // for UI/renderer
 //! map.undo();
-//! map.save_with("D:/work/mapUS.i3d", &scene::SaveOptions { persp: Some((glam::Vec3::ZERO, glam::Vec3::ZERO)) })?;
+//! map.save_with("D:/work/mapUS.i3d", &scene::SaveOptions { persp: Some((glam::Vec3::ZERO, glam::Vec3::ZERO)), ..Default::default() })?;
 //! # let _ = (groups, changes);
 //! # Ok::<(), scene::SceneError>(())
 //! ```
@@ -77,6 +77,8 @@ pub use animation::ClipBinding;
 pub use attributes::{Combined, FieldKind, FieldSpec, FieldValue, RigidBody, Tab, UserAttr, UserAttrEdit};
 pub use clipboard::SceneClipboard;
 pub use command::{ChangeSet, Command, CommandOutput};
+mod program;
+pub use program::version;
 pub use document::{write_atomic, PreviewOwner, ReplaceKeep, LoadTimings, MapDocument, NewNode, NewParent, OpenOptions, PlacedCopies, SaveOptions, SaveReport};
 pub use graph::{NodeKind, NODE_TAGS};
 pub use i3dxml::NodeId;

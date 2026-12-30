@@ -634,7 +634,7 @@ fn persp_preserves_mod_root_on_save_and_reload() {
     let path = dir.join("mod.i3d");
     for pos in [Vec3::ONE, Vec3::new(4.5, 6.0, -8.0)] {
         let rot = Vec3::new(-20.0, 90.0, 0.0);
-        m.save_with(&path, &SaveOptions { persp: Some((pos, rot)) }).unwrap();
+        m.save_with(&path, &SaveOptions { persp: Some((pos, rot)), ..Default::default() }).unwrap();
         m = open(&std::fs::read_to_string(&path).unwrap());
         let cam = m.persp_camera().unwrap();
         assert_eq!(m.roots(), [by_name(&m, "mod"), cam]);
@@ -667,7 +667,7 @@ fn save_and_protection() {
     assert!(matches!(m.save(&sneaky), Err(SceneError::ProtectedPath(_))));
     assert!(!fake_game.join("data/x.i3d").exists());
     // also with persp update requested: error before touching the doc
-    assert!(m.save_with(&target, &SaveOptions { persp: Some((Vec3::ONE, Vec3::ONE)) }).is_err());
+    assert!(m.save_with(&target, &SaveOptions { persp: Some((Vec3::ONE, Vec3::ONE)), ..Default::default() }).is_err());
     assert!(!text(&m).contains("translation=\"1 1 1\""));
 
     // unchanged save -> identical

@@ -57,6 +57,8 @@ pub struct LoadTimings {
 pub struct SaveOptions {
     /// Update camera `persp` (translation, rotation in degrees) before writing, like GE does.
     pub persp: Option<(Vec3, Vec3)>,
+    /// Better GE als letztes Programm eintragen (`<Export>`).
+    pub stamp: bool,
 }
 
 /// What [`MapDocument::save_with`] wrote.
@@ -2254,6 +2256,7 @@ impl MapDocument {
         let name = target.file_name().ok_or_else(|| invalid("Missing export filename".into()))?.to_string_lossy();
         let mut files = Vec::new();
         let mut xml = self.document().clone();
+        crate::program::stamp(&mut xml);
         if self.shapes_dirty {
             if let Some(shapes) = &self.shapes {
                 let mut shapes = shapes.clone();
@@ -2362,6 +2365,9 @@ impl MapDocument {
         let rasters_written = self.save_rasters(raster_plan)?;
         if let Some((t, r)) = opts.persp {
             self.set_persp_camera(t, r)?;
+        }
+        if opts.stamp {
+            crate::program::stamp(&mut self.doc);
         }
         // encode first, then write
         // Storage paths are not user edits. Keep the original link until both writes succeed.

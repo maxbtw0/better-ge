@@ -716,3 +716,12 @@ kein Fehler, `createTrafficSystem` ohne „dead-end“, Verkehr 15 s eingeschalt
 den Straßen; der fehlende Occluder-Cache von T30 bleibt der wahrscheinlichste Grund [H]. Wunsch: weitere Abbiegebögen bei großem
 Eckradius. Umgesetzt: Verkehrs-Splines trennen sich am Anfang der Eckausrundung (höchstens 15 m vor der Wartelinie), der Bogen läuft
 parallel zum Fahrbahnrand. Nachtest im Spiel offen.
+
+## T32 – Better GE als letztes Programm im `<Export>` (offen)
+
+Beim Speichern schreibt Better GE `<Export program="Better GE" version="0.9 Beta"/>`, ohne vorhandenen Eintrag bleibt die i3d, wie sie ist.
+Im Basegame stehen dort GIANTS Editor 9.0.1 bis 10.0.14 und GIANTS Maya Exporter, 471 Fahrzeug-I3Ds haben keinen Eintrag, die
+Lua-Skripte des Spiels lesen ihn nicht [V]. Dass GE und Spiel jeden Programmnamen annehmen, ist noch eine Hypothese [H].
+`tests/T32_exportProgram/T32_exportProgram.i3d` (ein Würfel):
+1. Öffnet der GIANTS Editor die Datei ohne Fehler oder Warnung im Log?
+2. Lädt ein mit Better GE gespeichertes Fahrzeug oder Gebäude im Spiel ohne neue Zeile im `log.txt`?

@@ -109,6 +109,7 @@ mod view_overlay;
 mod stats_overlay;
 mod window_drag;
 mod dialog;
+mod dock_sizes;
 mod workspace;
 
 use std::path::PathBuf;
@@ -117,6 +118,8 @@ use std::sync::Arc;
 use eframe::egui_wgpu::{self, wgpu};
 
 const APP_NAME: &str = "Better GE";
+
+use scene::version;
 
 /// Kommandozeile.
 #[derive(Debug, Default, PartialEq)]

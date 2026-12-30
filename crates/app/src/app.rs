@@ -1183,6 +1183,8 @@ impl BetterGeApp {
                 Some(f) => format!("{f:.0} FPS"),
                 None => t!("– FPS (reactive)").to_string(),
             };
+            ui.label(RichText::new(crate::version()).weak()).on_hover_text(t!("Version {}", env!("CARGO_PKG_VERSION")));
+            ui.separator();
             ui.label(RichText::new(fps).monospace())
                 .on_hover_text(t!("Redraws only on input or camera movement (View → Render continuously)."));
             ui.separator();
@@ -1297,6 +1299,7 @@ impl BetterGeApp {
                 let here = TabLocation::OsWindow(win.id);
                 let dock_id = egui::Id::new(("os-dock", win.id));
                 egui::CentralPanel::no_frame().show(ui, |ui| {
+                    crate::dock_sizes::keep(&mut win.dock, ui.available_rect_before_wrap(), ui.ctx().pixels_per_point(), style.separator.width);
                     let mut viewer = EditorTabViewer { state: panels, keys, shortcuts_enabled: allow_edits, requests, os_window: Some(win.id), multi_viewport, close_place };
                     DockArea::new(&mut win.dock)
                         .id(dock_id)
@@ -2729,7 +2732,7 @@ fn save_xmls(map: &mut MapDocument, fields: &mut crate::panels::field_toolkit::F
 pub fn save_map(map: &mut MapDocument, target: &Path, persp: (scene::glam::Vec3, scene::glam::Vec3)) -> Result<String, SceneError> {
     // Existing cameras already carry their own pose. Only synthesize a missing camera.
     let save_view = !map.has_camera();
-    let rep = map.save_with(target, &SaveOptions { persp: save_view.then_some(persp) })?;
+    let rep = map.save_with(target, &SaveOptions { persp: save_view.then_some(persp), stamp: true })?;
     let mut msg = t!("Saved: {}", rep.i3d.display());
     if let Some(s) = &rep.shapes {
         msg += &format!(" (+ {}{})", s.file_name().map(|f| f.to_string_lossy()).unwrap_or_default(), if rep.shapes_encoded { t!(", re-encoded") } else { t!(", copied") });
@@ -2827,6 +2830,7 @@ impl eframe::App for BetterGeApp {
         let dock_frame = egui::Frame::new().fill(theme.bg_app.c()).inner_margin(egui::Margin::same(4));
         let material_dialog = self.panels.material.dialog_open();
         egui::CentralPanel::no_frame().frame(dock_frame).show(ui, |ui| {
+            crate::dock_sizes::keep(&mut self.layout.dock, ui.available_rect_before_wrap(), ui.ctx().pixels_per_point(), style.separator.width);
             let mut viewer = EditorTabViewer {
                 state: &mut self.panels,
                 keys: &self.config.keybinds,
