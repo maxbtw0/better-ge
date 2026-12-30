@@ -567,8 +567,8 @@ fn husbandry(
             xml.set(root, "type", "cowHusbandryBarnMilk");
             buffalo_milk(xml, h)?;
         }
-        // Mod types on top of the FS25 dairy barn.
-        Some(kind) if kind.starts_with("cowHusbandry") => buffalo_milk(xml, h)?,
+        // Mods name their own types freely, the animals tell what the barn is for.
+        Some(kind) if kind.starts_with("cowHusbandry") || xml.get_raw(animals, "type").is_some_and(|t| t.eq_ignore_ascii_case("COW")) => buffalo_milk(xml, h)?,
         Some("chickenHusbandry") if xml.find(h, "fences").is_some() => {
             xml.set(root, "type", "chickenHusbandryPasture")
         }
@@ -832,6 +832,22 @@ mod tests {
         assert!(!ok(r#"<placeable type="scripted"><husbandry/></placeable>"#));
         assert!(!ok(r#"<placeable type="unknown"><husbandry/></placeable>"#));
         assert!(!ok(r#"<placeable type="greenhouse"><productionPoint/></placeable>"#));
+        Ok(())
+    }
+
+    #[test]
+    fn cow_barns_with_an_own_type_store_buffalo_milk() -> Result<()> {
+        let scene = Document::parse(r#"<i3D><Scene><TransformGroup nodeId="1"/></Scene></i3D>"#)?;
+        for (animal, expected) in [("COW", true), ("SHEEP", false)] {
+            let mut xml = Document::parse(&format!(
+                r#"<placeable type="mapBarn"><husbandry><storage fillTypes="MILK"><capacity fillType="MILK" capacity="50"/></storage>
+                <loadingStation><loadTrigger fillTypes="MILK"/></loadingStation><animals type="{animal}"><navigation rootNode="0>"/></animals></husbandry></placeable>"#
+            ))?;
+            prepare(&mut xml, &scene, &PathConfig::default(), true)?;
+            let text = xml.write();
+            assert_eq!(text.matches(r#"fillTypes="MILK BUFFALOMILK""#).count(), if expected { 2 } else { 0 }, "{text}");
+            assert_eq!(text.contains(r#"fillType="BUFFALOMILK" capacity="50""#), expected);
+        }
         Ok(())
     }
 
