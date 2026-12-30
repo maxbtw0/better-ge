@@ -93,8 +93,8 @@ Partikel. Sie brauchen Daten oder Geometrie, die die Engine zur Laufzeit erzeugt
 Grenzen je Programm: 48 Parameter-Plätze (nur gelesene Parameter zählen), 16 Custom-Maps und 16 Interpolatoren. Für das
 Basegame reicht das; darüber meldet der Übersetzer den Grund. Ein Puffer variabler Länge war dafür nicht nötig.
 
-Parallax, Nässe und die Projektionen der Detailnormalen folgen seit 29.12.2026 der Engine. Offen: Brechung des
-Hintergrunds, eigener Nebel (`skyShader`) und die Terrain-Abfragen der Terrain-VT-Varianten im `buildingShader`.
+Parallax, Nässe und die Projektionen der Detailnormalen folgen seit 29.12.2026 der Engine. Brechung
+und Terrain-Abfragen folgten am 30.12.2026. Offen: eigener Nebel (`skyShader`).
 
 ## Prüfung
 „Übersetzt“ heißt noch nicht „richtig“. Deshalb vier Stufen:

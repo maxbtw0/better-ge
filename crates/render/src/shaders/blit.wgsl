@@ -132,24 +132,6 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 
 // Farbkorrektur nach `colorGrading.xml`: je Helligkeitsbereich Sättigung, Kontrast um 18 % Grau, Gamma, Verstärkung.
 // Die Engine rechnet im weiten Farbraum AP1, damit kräftige Farben nicht umschlagen.
-const AP1_LUMA: vec3f = vec3f(0.2722287, 0.6740818, 0.0536895);
-
-fn srgb_to_ap1(c: vec3f) -> vec3f {
-    return vec3f(
-        dot(c, vec3f(0.613100, 0.339520, 0.047380)),
-        dot(c, vec3f(0.070191, 0.916359, 0.013450)),
-        dot(c, vec3f(0.020620, 0.109570, 0.869810)),
-    );
-}
-
-fn ap1_to_srgb(c: vec3f) -> vec3f {
-    return vec3f(
-        dot(c, vec3f(1.705040, -0.621778, -0.083262)),
-        dot(c, vec3f(-0.130249, 1.140795, -0.010546)),
-        dot(c, vec3f(-0.024013, -0.128966, 1.152979)),
-    );
-}
-
 fn grade_range(c: vec3f, i: u32) -> vec3f {
     let luma = dot(c, AP1_LUMA);
     var v = max(mix(vec3f(luma), c, blit.grading[i].rgb), vec3f(0.0));
@@ -190,9 +172,9 @@ fn display(uv: vec2<f32>) -> vec3<f32> {
         }
     }
     if (blit.env.x > 0.5) {
-        c = max(ap1_to_srgb(grade(srgb_to_ap1(max(c, vec3f(0.0)) * blit.env.y))), vec3f(0.0));
+        c = ap1_to_srgb(grade(srgb_to_ap1(max(c, vec3f(0.0)) * blit.env.y)));
     }
-    c = select(tonemap_aces(c), clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), blit.flags.x > 0.5);
+    c = select(film(c), clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), blit.flags.x > 0.5);
     if (blit.flags.w > 0.5) {
         c = srgb_to_linear(counted(select(clamp(vec2i(p),vec2i(0),vec2i(dims)-1),q,inside), vec2<i32>(dims)));
     }

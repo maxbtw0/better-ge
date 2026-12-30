@@ -291,14 +291,9 @@ fn env_day() -> f32 {
     return mix(0.22, 1.0, cam.sky.w);
 }
 
-// Streulicht der Umgebung für eine Fläche mit Normale `n`.
+// Streulicht der Umgebung für eine Fläche mit Normale `n` (day_blend.wgsl legt es in die letzte Stufe).
 fn sky_ambient(n: vec3<f32>) -> vec3<f32> {
-    var indirect = textureSampleLevel(env_map, env_smp, n, f32(textureNumLevels(env_map)) - 1.0).rgb;
-    // T15, T16 mapUS: Mehr Himmelslicht auf nach oben weisenden Flächen. Die Umgebungsvorschau einer Karte hat eigene Bilder.
-    if (local_lights.count.w != 0u && (cam.view_pos.w < 0.5 || !env_on())) {
-        indirect = indirect*0.93 + vec3f(0.114,0.112,0.099)*max(n.y,0.0);
-    }
-    return indirect * env_day();
+    return textureSampleLevel(env_map, env_smp, n, f32(textureNumLevels(env_map)) - 1.0).rgb * env_day();
 }
 
 // Gespiegelte Umgebung in Richtung `r` (getEnvMapMipFromRoughness in baseShader.ogsfx).
@@ -488,7 +483,7 @@ fn debug_view() -> u32 {
 // Für alles außer Debug-Oberflächen: bei aktiver Debug-Ansicht das Tonemapping des Blits hier vorwegnehmen.
 fn post_tonemap(c: vec3<f32>) -> vec3<f32> {
     if (cam.debug.x > 0.5) {
-        return tonemap_aces(c);
+        return film(c);
     }
     return c;
 }
@@ -610,9 +605,9 @@ fn debug_shade(v: u32, d: DebugIn) -> vec3<f32> {
         case 7u: { c = d.vertex_color.rgb; }
         case 8u: { c = vec3<f32>(d.vertex_color.a); }
         case 9u: { c = select(d.lit, magenta, d.alpha_mode >= 1u); }
-        case 10u: { c = tonemap_aces(sun * d.irr * d.shadow + local_diffuse(d.world_pos, d.normal)); }
-        case 11u: { c = tonemap_aces(d.spec); }
-        case 12u: { c = tonemap_aces(d.indirect); }
+        case 10u: { c = film(sun * d.irr * d.shadow + local_diffuse(d.world_pos, d.normal)); }
+        case 11u: { c = film(d.spec); }
+        case 12u: { c = film(d.indirect); }
         case 13u: {
             // Beleuchtetes Bild mal Stufenfarbe, dahinter ungefärbt. Der GE hat noch eine fünfte Stufe (Magenta).
             // [V T23: Rot, Gelb, Blau, Magenta; H: Grün, die Stufe lag zwischen den Messpunkten]

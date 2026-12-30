@@ -916,6 +916,7 @@ impl ShaderCache {
             normal: m.normal_file.is_some(),
             gloss: m.gloss_file.is_some(),
             emissive: m.emissive_file.is_some(),
+            refraction: m.refraction.filter(|_| m.alpha_blending).map(|r| [r.bump_scale.to_bits(), r.coefficient.to_bits()]),
         };
         Some(MaterialShader { family: ShaderFamily::from_filename(&filename), filename, path, xml, resolved, maps })
     }
@@ -1618,6 +1619,7 @@ mod tests {
                     normal: m.normal_file.is_some(),
                     gloss: m.gloss_file.is_some(),
                     emissive: m.emissive_file.is_some(),
+                    refraction: None,
                 };
                 let unbound: Vec<String> = r.maps.iter().filter(|x| x.file_id.is_none() && x.default_filename.is_none()).map(|x| x.name.clone()).collect();
                 let key = (r.variation.clone(), r.config_defines.clone(), input, unbound);

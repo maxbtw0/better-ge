@@ -278,6 +278,7 @@ impl Lighting {
             sun_brightness: self.sun_brightness.at(t)[0],
             moon_brightness: self.moon_brightness.at(t)[0],
             exposure: exposure(scene_luminance(extraterrestrial, color, light.y, cloud_light), key, min, max),
+            auto_exposure: [key, min, max],
             grading: self.grading_at(t),
         }
     }
@@ -289,7 +290,7 @@ fn luminance(c: Vec3) -> f32 {
 
 /// Mittlere Helligkeit einer Landschaft mit 14 % Rückstrahlung (Wald und Acker). Das Himmelslicht beträgt in den Umgebungsbildern von
 /// mapUS zu jeder Tageszeit rund 17 % des Hauptlichts über der Atmosphäre, unter Wolken bis zum Anderthalbfachen.
-/// Ersetzt die Messung am fertigen Bild, damit sich die Belichtung beim Schwenken nicht ändert. [H]
+/// Gilt, bis der Renderer das fertige Bild gemessen hat. [H]
 fn scene_luminance(extraterrestrial: Vec3, light: Vec3, height: f32, cloud_light: f32) -> f32 {
     let sky = 0.17 * luminance(extraterrestrial) * (1.5 - 0.5 * cloud_light);
     0.14 * (sky + luminance(light) * height.max(0.0))
@@ -317,8 +318,10 @@ pub struct LightState {
     pub moon: Vec3,
     pub sun_brightness: f32,
     pub moon_brightness: f32,
-    /// Faktor auf die Helligkeit des Bildes.
+    /// Faktor auf die Helligkeit des Bildes, geschätzt.
     pub exposure: f32,
+    /// Zielhelligkeit, kleinste und größte Belichtung (Blendenstufen).
+    pub auto_exposure: [f32; 3],
     pub grading: Grading,
 }
 

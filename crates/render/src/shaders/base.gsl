@@ -125,6 +125,8 @@ struct FS_GLOBALS
 struct SharedMaterialParameters
 {
     float cParallaxValue;
+    float cRefractionBumpScale;
+    float cRefractionCoeff;
 };
 
 struct ObjectParameters
@@ -404,6 +406,37 @@ float3 bgGetReflectionColor(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParamet
     return oColor;
 }
 #endif
+
+// Szene hinter der Fläche, um die Normale verschoben
+float3 bgRefractionTexture(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object,
+    float3 specularColor, float roughness, float fresnelStrength, float3 viewDir, float3 normal, float3 tangentSpaceNormal)
+{
+    @inject GET_REFRACTION_COLOR_TEX_FS
+#if defined(REFRACTION_MAP)
+    float2 finalCoord = In.vs.screenPos.xy / In.vs.screenPosW;
+    float bumpScale = object.smp.cRefractionBumpScale;
+    @inject GET_REFRACTION_COLOR_TEX_BUMPSCALE_FS
+#if defined(NORMAL_MAP) || defined(ENABLE_NORMAL_BASED_REFRACTION)
+    finalCoord += tangentSpaceNormal.xy * bumpScale;
+#endif
+    return tex2DSampleLod(refractionMap, samplerBilinearClamp, finalCoord, 0).xyz;
+#endif
+    return float3(0, 0, 0);
+}
+
+float3 bgRefraction(FS_INPUT In, FS_GLOBALS& globals, PerInstanceParameters& instance, ObjectParameters& object,
+    float3 oColor, float3 specularColor, float roughness, float fresnelStrength, float3 viewDir, float3 normal,
+    float3 tangentSpaceNormal, float refractionFactor)
+{
+    @inject GET_REFRACTION_COLOR_FS
+#if defined(REFRACTION_MAP)
+    float3 behind = bgRefractionTexture(In, globals, instance, object, specularColor, roughness, fresnelStrength, viewDir, normal, tangentSpaceNormal);
+    // Was die Oberfläche spiegelt, geht nicht hindurch.
+    float3 reflected = bgEnvBrdf(specularColor, roughness, getClampedNdotV(dot(normal, viewDir)));
+    return oColor + behind * (1.0 - reflected) * (refractionFactor * object.smp.cRefractionCoeff);
+#endif
+    return oColor;
+}
 
 #if defined(HAS_GET_ADJUSTED_WET_DIFFUSE_COLOR_FS) || defined(HAS_POST_WETNESS_FS)
 // Poröse Flächen saugen Wasser auf und werden dunkler, höchstens auf ein Viertel. Metall bleibt gleich.
@@ -743,6 +776,9 @@ float4 bgFragment(FS_INPUT In, PerInstanceParameters instance, ObjectParameters 
 #else
     oColor.xyz = bgFog(oColor.xyz, In.vs.worldPosition, 0.0);
 #endif
+#if defined(REFRACTION_MAP)
+    oColor.xyz = bgRefraction(In, globals, instance, object, oColor.xyz, specularColor, roughness, fresnelStrength, viewDir, normal, tangentSpaceNormal, refractingLightingScale);
+#endif
     bgDebugValues(normal, roughness, metalness, bakedAO);
     bgDebugExtra(max(wetness, 0.0), porosity, clearCoat, clearCoatRoughness, parallaxHeight * bgParallax, bgParallax);
     @inject FINAL_POS_FS
@@ -760,6 +796,11 @@ float4 bgFragment(FS_INPUT In, PerInstanceParameters instance, ObjectParameters 
         @inject FINAL_POS_FS
 #undef DEBUG_SHOW_CUSTOM2
     }
+#endif
+#if defined(REFRACTION_MAP)
+    // Das Bild dahinter steckt schon in der Brechung. Abgezogen wird es statt überdeckt, damit Wasser und andere
+    // durchsichtige Flächen dahinter sichtbar bleiben: Sie fehlen in der Kopie der Szene.
+    oColor.xyz -= tex2DSampleLod(refractionMap, samplerBilinearClamp, In.vs.screenPos.xy / In.vs.screenPosW, 0).xyz * (1.0 - oColor.a);
 #endif
     return oColor;
 }

@@ -69,10 +69,12 @@ fn draw(
     let mut encoder = device.create_command_encoder(&Default::default());
     let height = scene.viewport_height;
     scene.viewport_height = H;
+    scene.reset_exposure();
     scene.prepare(device, queue, &c.params(W as f32 / H as f32), time);
     scene.render_shadows(&mut encoder);
     scene.render(device, &mut encoder, &mut target);
     scene.viewport_height = height;
+    scene.reset_exposure();
     {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("MCP blit"),

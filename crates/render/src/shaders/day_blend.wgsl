@@ -25,6 +25,33 @@ fn face_direction(face: u32, uv: vec2f) -> vec3f {
     }
 }
 
+// Bilder der Uhrzeiten drehen (siehe oben), das Standardbild nicht.
+override TURNED: bool = true;
+
+fn source(w: vec3f, lod: f32) -> vec3f {
+    let dir = select(w, vec3f(0.99573 * w.z - 0.0923 * w.x, w.y, -0.99573 * w.x - 0.0923 * w.z), TURNED);
+    var sum = textureSampleLevel(a, smp, dir, lod).rgb * blend.weights.x;
+    if (blend.weights.y > 0.0) { sum += textureSampleLevel(b, smp, dir, lod).rgb * blend.weights.y; }
+    if (blend.weights.z > 0.0) { sum += textureSampleLevel(c, smp, dir, lod).rgb * blend.weights.z; }
+    if (blend.weights.w > 0.0) { sum += textureSampleLevel(d, smp, dir, lod).rgb * blend.weights.w; }
+    return sum;
+}
+
+// Streulicht für eine Fläche mit Normale `n`: Kugelfunktionen erster Ordnung wie in der Engine. Die letzte Stufe der
+// Spieldateien taugt dafür nicht, sie ist nach oben zu dunkel und zu blau (docs/format/environment.md).
+fn diffuse_light(n: vec3f, lod: f32) -> vec3f {
+    let count = 2048u;
+    var sum = vec3f(0.0);
+    for (var i = 0u; i < count; i++) {
+        let y = 1.0 - (2.0 * f32(i) + 1.0) / f32(count);
+        let r = sqrt(1.0 - y * y);
+        let turn = f32(i) * 2.39996323;
+        let w = vec3f(r * cos(turn), y, r * sin(turn));
+        sum += source(w, lod) * (1.0 + 2.0 * dot(n, w));
+    }
+    return max(sum / f32(count), vec3f(0.0));
+}
+
 @compute @workgroup_size(8, 8)
 fn blend_probes(@builtin(global_invocation_id) id: vec3u) {
     let size = textureDimensions(target_mip).x;
@@ -32,11 +59,12 @@ fn blend_probes(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
     let w = normalize(face_direction(id.z, (vec2f(id.xy) + 0.5) / f32(size) * 2.0 - 1.0));
-    let dir = vec3f(0.99573 * w.z - 0.0923 * w.x, w.y, -0.99573 * w.x - 0.0923 * w.z);
-    let lod = log2(f32(textureDimensions(a).x) / f32(size));
-    var sum = textureSampleLevel(a, smp, dir, lod).rgb * blend.weights.x;
-    sum += textureSampleLevel(b, smp, dir, lod).rgb * blend.weights.y;
-    sum += textureSampleLevel(c, smp, dir, lod).rgb * blend.weights.z;
-    sum += textureSampleLevel(d, smp, dir, lod).rgb * blend.weights.w;
-    textureStore(target_mip, id.xy, id.z, vec4f(sum, 1.0));
+    let full = f32(textureDimensions(a).x);
+    var c: vec3f;
+    if (size <= 8u) {
+        c = diffuse_light(w, log2(full / 128.0));
+    } else {
+        c = source(w, log2(full / f32(size)));
+    }
+    textureStore(target_mip, id.xy, id.z, vec4f(c, 1.0));
 }

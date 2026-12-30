@@ -28,6 +28,9 @@ impl Profile {
                     maps.push(ch)
                 }
             }
+            if let Some([bump, coeff]) = ms.maps.refraction {
+                maps += &format!("R{bump}:{coeff}");
+            }
             bound = r
                 .maps
                 .iter()
@@ -76,6 +79,7 @@ impl Profile {
                 normal: maps.contains('N'),
                 gloss: maps.contains('G'),
                 emissive: maps.contains('E'),
+                refraction: maps.split_once('R').and_then(|x| x.1.split_once(':')).and_then(|(b, c)| Some([b.parse().ok()?, c.parse().ok()?])),
             },
         };
         cache

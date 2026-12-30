@@ -46,6 +46,8 @@ pub use culling::{world_sphere, Frustum, LodRange};
 pub use geometry::{GeometryBatch, MeshPart, MeshRange};
 pub mod day;
 mod environment;
+pub mod exposure;
+mod film;
 pub mod gsl;
 pub mod gslc;
 pub use material::{AlphaSource, BillboardParams, MaterialDesc, MaterialPass, ShaderFamily};

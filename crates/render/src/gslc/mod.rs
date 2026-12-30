@@ -34,6 +34,8 @@ pub struct MaterialInput {
     pub normal: bool,
     pub gloss: bool,
     pub emissive: bool,
+    /// `<Refractionmap>`: `bumpScale` und `coeff` als Bitmuster. Fest im Programm, das Basegame nutzt nur wenige Werte.
+    pub refraction: Option<[u32; 2]>,
 }
 
 /// Übersetztes Programm: WGSL-Bausteine mit programmlokalen Namen (siehe [`assemble`]).
@@ -85,7 +87,6 @@ const SILENT: [&str; 11] = [
 /// Verständlicher Name eines ausgelassenen Einfügepunkts.
 fn describe(position: &str) -> String {
     let what = match position {
-        "GET_REFRACTION_COLOR_TEX_FS" | "GET_REFRACTION_COLOR_FS" => t!("Refraction of the background"),
         "GET_FOG_COLOR_FS" => t!("Custom fog"),
         "GET_LIGHTING_FS" => t!("Custom lighting"),
         _ => return t!("Insertion point {position}"),
@@ -113,6 +114,8 @@ fn engine_defines(r: &ResolvedShader, m: MaterialInput, blended: bool) -> Vec<St
     if !blended {
         // Ob die Engine ausschneidet, entscheidet die Diffuse Map. Shader können das Define entfernen (glowShader).
         d.push("ALPHA_TESTED".into());
+    } else if m.refraction.is_some() {
+        d.push("REFRACTION_MAP".into());
     }
     d
 }
@@ -403,7 +406,7 @@ pub fn compile(
 
     let arrays = ["ALBEDO_MAP_TYPE", "NORMAL_MAP_TYPE", "GLOSS_MAP_TYPE", "EMISSIVE_MAP_TYPE"];
     let arrays = arrays.iter().filter(|d| pre.defined(d)).map(|d| d.to_string()).collect();
-    let mut engine = Engine { resolved: r, xml, arrays, maps: Vec::new(), notes: Vec::new() };
+    let mut engine = Engine { resolved: r, xml, arrays, maps: Vec::new(), notes: Vec::new(), terrain: false, scene: false };
     let mut em = Emitter::new(&mut engine);
     for (stage, text) in &pre.out {
         let items = syntax::library(&lex(text)?)?;
@@ -460,8 +463,14 @@ pub fn compile(
         for f in em.used_fields("ObjectParameters", is_vertex) {
             if f.name == "smp" {
                 for g in em.used_fields("SharedMaterialParameters", is_vertex) {
-                    // Bump-Tiefe des Materials mal Umrechnungsfaktor der Engine
-                    object += &format!("    o.f_smp.f_{} = m.pbr.w * 0.035;\n", g.name);
+                    let refraction = |i: usize| format!("{:?}", f32::from_bits(m.refraction.unwrap_or_default()[i]));
+                    let value = match g.name.as_str() {
+                        "cRefractionBumpScale" => refraction(0),
+                        "cRefractionCoeff" => refraction(1),
+                        // Bump-Tiefe des Materials mal Umrechnungsfaktor der Engine
+                        _ => "m.pbr.w * 0.035".into(),
+                    };
+                    object += &format!("    o.f_smp.f_{} = {value};\n", g.name);
                 }
                 continue;
             }
@@ -557,12 +566,21 @@ pub fn compile(
         ));
     }
     drop(em);
+    if let Some(name) = &shadow {
+        // Der Schattenpass bindet kein Terrain. Es verändert dort nur Farben, der Ausschnitt bleibt gleich.
+        for (_, text) in items.iter_mut().filter(|i| i.0 == *name) {
+            *text = text.replace("gsl_terrain_", "gsl_no_terrain_");
+        }
+    }
+    if engine.terrain && engine.scene {
+        return Err(t!("Terrain query and refraction in one material are not supported").into());
+    }
     let mut omitted = source.omitted;
     omitted.append(&mut engine.notes);
     omitted.extend(notes);
     omitted.dedup();
     let generic = Generic { items, shadow: shadow.is_some(), blended };
-    let program = Arc::new(crate::gsl::Program::generic(generic, slots.names, engine.maps, cutout, alpha_test, omitted));
+    let program = Arc::new(crate::gsl::Program::generic(generic, slots.names, engine.maps, cutout, alpha_test, omitted, [engine.terrain, engine.scene]));
     // Eigener Thread: Aufrufer ist auch der Hauptthread mit nur 1 MB Stapelspeicher.
     std::thread::scope(|s| {
         let check = || crate::gsl::validate_programs(std::slice::from_ref(&program));
@@ -588,6 +606,13 @@ pub(crate) struct Assembled {
 pub(crate) fn assemble(programs: &[(usize, &Generic)], bindless: bool) -> Assembled {
     let mut code = String::from(include_str!("../shaders/gsl_host.wgsl"));
     code += if bindless { include_str!("../shaders/gsl_tex.wgsl") } else { TEX_NONE };
+    let uses = |word: &str| programs.iter().any(|(_, g)| g.items.iter().any(|i| i.1.contains(word)));
+    if uses("gsl_terrain_") {
+        code += TERRAIN;
+    }
+    if uses("gsl_scene(") {
+        code += SCENE;
+    }
     let mut seen: HashMap<String, String> = HashMap::new();
     // Gleiche Stufenfunktionen teilen sich einen Zweig.
     let mut cases: [Vec<(String, Vec<String>)>; 4] = Default::default();
@@ -664,6 +689,51 @@ fn rename(text: &str, map: &HashMap<String, String>) -> String {
     out += &text[at..];
     out
 }
+
+/// Abfragen des Terrains unter einer Position relativ zur Kamera. `gsl_ground` stellt `gsl.rs` bereit. Mehrere Werte
+/// derselben Stelle kosten nur eine Abfrage.
+const TERRAIN: &str = r#"
+var<private> gsl_ground_at: vec3f = vec3f(3.4e38);
+var<private> gsl_ground_value: GslGround;
+
+fn gsl_terrain_at(p: vec3f) -> GslGround {
+    if any(p != gsl_ground_at) {
+        gsl_ground_at = p;
+        gsl_ground_value = gsl_ground(p + cam.position.xyz, gsl_world_dx, gsl_world_dy);
+    }
+    return gsl_ground_value;
+}
+
+fn gsl_terrain_normal(p: vec3f) -> vec3f { return gsl_terrain_at(p).normal; }
+fn gsl_terrain_diffuse(p: vec3f) -> vec3f { return gsl_terrain_at(p).color; }
+fn gsl_terrain_rough(p: vec3f) -> f32 { return gsl_terrain_at(p).roughness; }
+// Wie in terrain.wgsl: mapUS hat überall 0,9 plus Rauheit.
+fn gsl_terrain_porosity(p: vec3f) -> f32 { return 0.9 + gsl_terrain_at(p).roughness; }
+fn gsl_terrain_height(p: vec3f, displaced: f32) -> f32 {
+    let g = gsl_terrain_at(p);
+    return g.height + g.displacement * displaced;
+}
+fn gsl_terrain_above(p: vec3f, displaced: f32) -> f32 {
+    return p.y + cam.position.y - gsl_terrain_height(p, displaced);
+}
+
+fn gsl_no_terrain_normal(p: vec3f) -> vec3f { return vec3f(0.0, 1.0, 0.0); }
+fn gsl_no_terrain_diffuse(p: vec3f) -> vec3f { return vec3f(0.0); }
+fn gsl_no_terrain_rough(p: vec3f) -> f32 { return 1.0; }
+fn gsl_no_terrain_porosity(p: vec3f) -> f32 { return 1.0; }
+fn gsl_no_terrain_height(p: vec3f, displaced: f32) -> f32 { return -1e4; }
+fn gsl_no_terrain_above(p: vec3f, displaced: f32) -> f32 { return 1e4; }
+"#;
+
+/// Deckende Szene hinter der Fläche, Bildschirmkoordinate mit V nach oben. Gruppe 2 wie im Wasserpass.
+const SCENE: &str = r#"
+@group(2) @binding(0) var gsl_scene_color: texture_2d<f32>;
+
+fn gsl_scene(uv: vec2f) -> vec4f {
+    let inset = 0.5 / vec2f(textureDimensions(gsl_scene_color));
+    return vec4f(textureSampleLevel(gsl_scene_color, tex_sampler, clamp(gsl_flip(uv), inset, 1.0 - inset), 0.0).rgb, 1.0);
+}
+"#;
 
 /// Ohne Textur-Binding-Array: Material-Texturen als Farben, Custom-Maps weiß.
 const TEX_NONE: &str = r#"

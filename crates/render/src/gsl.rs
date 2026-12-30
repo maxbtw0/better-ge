@@ -10,6 +10,8 @@ pub struct Program {
     pub disk_key: Option<crate::shader_disk::Key>,
     stages: std::collections::BTreeMap<String, String>,
     pub(crate) terrain: bool,
+    /// Liest die Szene hinter der Fläche (Brechung).
+    pub(crate) scene: bool,
     pub(crate) cutout: bool,
     helpers: String,
     /// Parameter je vec4-Slot (`name` bzw. `name[i]` für Array-Parameter).
@@ -37,11 +39,13 @@ impl Program {
         cutout: bool,
         alpha_test: crate::gslc::AlphaTest,
         omitted: Vec<String>,
+        [terrain, scene]: [bool; 2],
     ) -> Program {
         Program {
             disk_key: None,
             stages: Default::default(),
-            terrain: false,
+            terrain,
+            scene,
             cutout,
             helpers: String::new(),
             parameters,
@@ -1009,6 +1013,7 @@ pub fn compile(
             stages: Default::default(),
             helpers: String::new(),
             terrain: false,
+            scene: false,
             cutout: r.has_define("HIDE_ALPHA") || r.has_define("VERTEX_ANIMATION_TEXTURE"),
             parameters: vec![],
             maps: vec![],
@@ -1058,7 +1063,7 @@ fn validate(source: &str) -> Result<(), String> {
     for (i, _) in module.entry_points.iter().enumerate().filter(|(_, e)| e.name == "fs_shadow_cutout") {
         let used = info.get_entry_point(i);
         for (h, v) in module.global_variables.iter() {
-            if !used[h].is_empty() && v.binding.as_ref().is_some_and(|b| b.group == 0 && b.binding > 2) {
+            if !used[h].is_empty() && v.binding.as_ref().is_some_and(|b| b.group == 2 || b.group == 0 && b.binding > 2) {
                 return Err(t!("{} not bound in the shadow pass", v.name.as_deref().unwrap_or(t!("Resource"))));
             }
         }
