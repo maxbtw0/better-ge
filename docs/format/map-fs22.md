@@ -106,7 +106,7 @@ steht `occNumLODs="0"` im Gelände.
 
 Das Spiel zählt für jedes Feld die Texel der Ebene `farmlands`, deren **Mitte** im Feld liegt. Gehört eines davon zu einem
 zweiten Grundstück, meldet es „touches farmland“ und trägt das Feld nicht ein, danach folgt „Missing area for
-FieldUpdateTask“. Diese Zählung trifft 19 von 20 Meldungen genau, die letzte bis auf ein Texel. Der Konverter gibt alle
+FieldUpdateTask“. Diese Zählung trifft 19 von 20 Meldungen genau, die letzte bis auf zwei Texel. Der Konverter gibt alle
 Texel, die ein Feld berührt, dem Grundstück unter seiner Mitte, zwischen zwei Feldern dem näheren.
 
 ## Startliste der Gebäude (aus den Skripten des Spiels, Spieltest steht aus)
