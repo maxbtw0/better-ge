@@ -439,6 +439,10 @@ fn gsl_end(in: MeshOut, front: bool, mode: u32, color: vec4f) -> vec4f {
     if tint_selected(gsl_selected) {
         c += selection_glow(max(dot(gsl_s.n, gsl_s.v), 0.0));
     }
+    if cam.debug.x < 0.0 {
+        if mode >= 2u && alpha < 0.1 { discard; }
+        return object_pixel(3u + (in.debug_id & 0x03ffffffu), select(0.0, in.clip.z, mode >= 2u));
+    }
     if debug_view() == DBG_ALPHA_OVERDRAW {
         return debug_overdraw(mode >= 2u);
     }

@@ -44,6 +44,7 @@ struct DecalOut {
     @location(5) @interpolate(flat) material: u32,
     @location(6) paint: vec4<f32>,
     @location(7) @interpolate(flat) anchor: vec3<f32>,
+    @location(8) @interpolate(flat) instance: u32,
 };
 
 @vertex
@@ -87,6 +88,7 @@ fn vs_decal(
     let has_tangent = dot(tan_alpha.xyz, tan_alpha.xyz) > 0.01;
     let tangent = vec4<f32>(tan_alpha.xyz, select(0.0, select(1.0, -1.0, (cell_bits >> 31u) == 1u), has_tangent));
     var out: DecalOut;
+    out.instance = ii;
     out.clip = cam.view_proj * world;
     out.world_pos = world.xyz;
     out.normal = (dterr.model * vec4<f32>(n_local, 0.0)).xyz;
@@ -112,7 +114,7 @@ fn fs_decal(d: DecalOut) -> @location(0) vec4<f32> {
     m.material = d.material;
     // Vertexfarbe für Debug-Ansichten: R, G und A der Originalfarbe (Blau wird nicht übertragen)
     m.vertex_color = vec4<f32>(d.paint.x, d.paint.y, 0.0, d.paint.z);
-    m.debug_id = 0u;
+    m.debug_id = select(0u, d.instance, cam.debug.x < 0.0);
     m.tri_anchor = vec4f(d.anchor, 1.0);
     return shade_mesh(m, true, 3u, d.paint);
 }

@@ -1,6 +1,7 @@
 //! Camera and picking are session state only. No scene camera is inserted or moved.
 use super::{
     gpu::{Gpu, Prepared},
+    objects::Frame,
     scene::resolve,
     Result,
 };
@@ -8,14 +9,15 @@ use crate::{
     app::{capture, spatial},
     camera::EditorCamera,
 };
-use render::glam::{Vec2, Vec3};
-use scene::{MapDocument, NodeId};
+use render::glam::Vec3;
+use scene::MapDocument;
 use serde_json::{json, Value};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct View {
-    camera: EditorCamera,
-    size: [u32; 2],
+    pub camera: EditorCamera,
+    pub size: [u32; 2],
+    pub time: f32,
 }
 
 fn number(args: &Value, key: &str, min: f32, max: f32) -> Result<Option<f32>> {
@@ -58,6 +60,10 @@ impl View {
             }
         }
         let target = args.get("node").or_else(|| args.get("stableId"));
+        if args.get("detail").is_some() && (target.is_some() || args.get("highlight").is_some()) {
+            return Err("Use detail alone instead of node or highlight".into());
+        }
+        let target = target.or_else(|| args.get("detail"));
         if args["overview"] == true && (target.is_some() || args.get("camera").is_some() || args.get("lookAt").is_some()) {
             return Err("overview cannot be combined with node, camera or lookAt".into());
         }
@@ -114,59 +120,51 @@ impl View {
         if !c.position.is_finite() || !(c.proj(aspect) * c.view()).is_finite() {
             return Err("Invalid camera transform".into());
         }
-        Ok(Self { camera: c, size })
+        let time = number(args, "time", 0., 86400.)?.unwrap_or_else(|| prev.map_or(0., |v| v.time));
+        Ok(Self { camera: c, size, time })
     }
 
     pub fn info(&self) -> Value {
         let c = &self.camera;
         json!({"camera":[c.position.x,c.position.y,c.position.z,c.yaw.to_degrees(),c.pitch.to_degrees()],
-            "fov":c.fov_y.to_degrees(),"orthoHeight":c.orthographic.then_some(c.ortho_height),"size":self.size})
+            "fov":c.fov_y.to_degrees(),"orthoHeight":c.orthographic.then_some(c.ortho_height),"size":self.size,"time":self.time})
     }
 
-    fn hit(&self, s: &Prepared, map: &MapDocument, x: f32, y: f32) -> Option<(Option<NodeId>, Vec3)> {
-        let [w, h] = self.size.map(|n| n as f32);
-        let ray = self
-            .camera
-            .ray(Vec2::new(2. * (x + 0.5) / w - 1., 1. - 2. * (y + 0.5) / h), w / h);
-        let mesh = crate::picking::pick(map, &s.sync, Some(&s.refs), &ray, self.camera.position, true);
-        let ground = s.scene.terrain().and_then(|t| crate::field_overlay::ray_terrain(t, &ray));
-        if let Some(g) = ground.filter(|p| mesh.is_none_or(|(_, d)| p.distance(ray.origin) < d)) {
-            return Some((None, g));
+    fn frame<'a>(&self, gpu: &Gpu, s: &'a mut Prepared, prepared: bool) -> Result<&'a Frame> {
+        if s.pixels.as_ref().is_none_or(|f| f.view != *self) {
+            s.pixels = None;
+            if !prepared {
+                let [w, h] = self.size;
+                s.scene.viewport_height = h;
+                s.scene
+                    .prepare(&gpu.device, &gpu.queue, &self.camera.params(w as f32 / h as f32), self.time);
+            }
+            let pixels = s.scene.read_object_ids(&gpu.device, &gpu.queue, self.size)?;
+            s.pixels = Some(Frame::new(*self, pixels, &s.sync.slot_node));
         }
-        mesh.map(|(n, d)| (Some(n), ray.origin + ray.dir * d))
+        Ok(s.pixels.as_ref().unwrap())
     }
 
-    pub fn pick(&self, s: &Prepared, map: &MapDocument, args: &Value) -> Result<Value> {
+    pub fn pick(&self, gpu: &Gpu, s: &mut Prepared, map: &MapDocument, args: &Value) -> Result<Value> {
         let [x, y]: [u32; 2] = serde_json::from_value(args["pixel"].clone())?;
         if x >= self.size[0] || y >= self.size[1] {
             return Err("Pixel outside image".into());
         }
-        let hit = self.hit(s, map, x as f32, y as f32).map(|(n, pos)| {
-            json!({"position":pos.to_array(),"terrain":n.is_none(),
-            "object":n.map(|id|object(map,id))})
-        });
-        Ok(json!({"hit":hit,"pixel":[x,y]}))
+        Ok(self.frame(gpu, s, false)?.pick(map, x, y))
+    }
+
+    pub fn visible(&self, gpu: &Gpu, s: &mut Prepared, map: &MapDocument, args: &Value) -> Result<Value> {
+        self.frame(gpu, s, false)?.list(map, args)
     }
 
     pub fn screenshot(&self, gpu: &Gpu, s: &mut Prepared, map: &MapDocument, args: &Value) -> Result<(egui::ColorImage, Value)> {
-        let time = number(args, "time", 0., 86400.)?.unwrap_or_default();
-        let mut image = capture::draw(&mut s.scene, &gpu.device, &gpu.queue, &self.camera, time, self.size)?;
-        let mut labels = Vec::new();
-        if args["ids"] == true {
-            let visible = spatial::sample_visible(self.size, |x, y| self.hit(s, map, x, y).and_then(|(n, _)| n));
-            let mut used = Vec::new();
-            for (n, pos, _) in visible {
-                let id = labels.len() + 1;
-                if capture::label(&mut image, pos, id, &mut used) {
-                    labels.push(json!({"label":id,"object":object(map,n),"pixel":pos}));
-                    if id >= 60 {
-                        break;
-                    }
-                }
-            }
-        }
+        let mut image = capture::draw(&mut s.scene, &gpu.device, &gpu.queue, &self.camera, self.time, self.size)?;
         let mut result = self.info();
-        result["labels"] = json!(labels);
+        if args["ids"] == true || ["highlight", "category", "detail"].iter().any(|k| args.get(k).is_some()) {
+            self.frame(gpu, s, true)?.annotate(map, args, &mut image, &mut result)?;
+        } else {
+            result["labels"] = json!([]);
+        }
         let refs = s.refs.stats();
         let stats = s.scene.stats();
         result["render"] = json!({"adapter":gpu.adapter,"triangles":stats.triangles,"instances":stats.visible_instances,
@@ -174,10 +172,6 @@ impl View {
             "textured":s.scene.texture_caps().bindless,"references":refs.loaded,"missingReferences":refs.failed+refs.missing});
         Ok((image, result))
     }
-}
-
-fn object(map: &MapDocument, n: NodeId) -> Value {
-    json!({"stableId":map.stable_id(n),"nodeId":map.node_id_attr(n),"name":map.name(n),"tag":map.tag(n)})
 }
 
 pub fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> Result<()> {

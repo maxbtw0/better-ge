@@ -115,6 +115,10 @@ impl RenderTarget {
         &self.depth_view
     }
 
+    pub(crate) fn color_samples(&self) -> &wgpu::TextureView {
+        self.msaa_color.as_ref().unwrap_or(&self.resolved_view)
+    }
+
     /// Uniform-Puffer des Blits ([`BlitUniform`]).
     pub fn blit_params(&self) -> &wgpu::Buffer {
         &self.blit_params

@@ -11,6 +11,7 @@ struct OceanOut {
     @location(5) @interpolate(flat) material: u32,
     @location(6) @interpolate(flat) receive: u32,
     @location(7) @interpolate(flat) selected: u32,
+    @location(8) @interpolate(flat) instance: u32,
 };
 
 @vertex
@@ -18,6 +19,7 @@ fn vs_ocean(in: MeshIn) -> OceanOut {
     let inst = instances[visible[in.instance]];
     let world = inst.model * vec4<f32>(in.position, 1.0);
     var out: OceanOut;
+    out.instance = visible[in.instance];
     out.clip = cam.view_proj * world;
     out.world = world.xyz;
     out.normal = (inst.model * vec4<f32>(in.normal, 0.0)).xyz;
@@ -149,6 +151,7 @@ fn ocean_reflection(in: OceanOut, mat: Material, base: vec3<f32>, normal: vec3<f
 
 @fragment
 fn fs_ocean(in: OceanOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    if cam.debug.x < 0.0 { return object_pixel(3u + in.instance, in.clip.z); }
     let mat = materials[in.material];
     let base = normalize(in.normal) * select(-1.0, 1.0, front);
     let normal = ocean_normal(in, mat, base);

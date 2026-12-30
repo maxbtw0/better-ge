@@ -480,6 +480,19 @@ fn debug_view() -> u32 {
     return u32(max(cam.debug.x, 0.0) + 0.5);
 }
 
+// Separate offscreen pass. Use only normal half-float bit patterns so the existing
+// HDR pipelines preserve every bit. Alpha one replaces the ID even for blend draws.
+// 0 = background, 1 = terrain, 2 = density foliage, 3+ = sorted mesh instance.
+fn object_pixel(id: u32, transparent_z: f32) -> vec4f {
+    // Opaque fragments use the native depth attachment. Water, decals and blends
+    // do not write depth, so carry their reverse Z logarithmically in 16 bits.
+    let z = select(0u, u32(clamp(1.0 - round(log2(max(transparent_z, 1e-12)) * 2048.0), 1.0, 65535.0)), transparent_z > 0.0);
+    let bits = id | ((z & 3u) << 26u);
+    // 4 exponent and 10 mantissa bits per channel, starting at 2^-14.
+    let fields = vec3u(bits & 16383u, bits >> 14u, z >> 2u);
+    return vec4f(bitcast<vec3f>((fields << vec3u(13u)) + vec3u(113u << 23u)), 1.0);
+}
+
 // Für alles außer Debug-Oberflächen: bei aktiver Debug-Ansicht das Tonemapping des Blits hier vorwegnehmen.
 fn post_tonemap(c: vec3<f32>) -> vec3<f32> {
     if (cam.debug.x > 0.5) {

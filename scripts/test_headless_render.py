@@ -33,7 +33,7 @@ def readonly(root):
     replies = [json.loads(s) for s in output.stdout.splitlines()]
     tools, opened, frame, closed = [replies[i]["result"] for i in (0, 1, 2, 4)]
     names = {t["name"] for t in tools["tools"]}
-    assert {"get_camera", "set_camera", "screenshot", "pick_pixel"} <= names
+    assert {"get_camera", "set_camera", "screenshot", "pick_pixel", "visible_objects"} <= names
     assert not names.intersection({"edit_nodes", "save_as", "run_python"})
     assert not opened.get("isError") and not closed.get("isError")
     check_png(base64.b64decode(frame["content"][0]["data"], validate=True))
@@ -85,6 +85,41 @@ def stdio(root):
         assert call("get_camera") == pose
         call("set_camera", node=hit["object"]["stableId"])
         assert call("pick_pixel", pixel=[200, 120])["hit"]["object"] == hit["object"]
+        # A dense grid, one occluded shape, and a pair inside one locked group.
+        call("open_document", path="grid.i3d")
+        call("run_python", document=3, code="""pair=ge.findByName('Pair')
+for k in range(81):
+    name = 'Bridge'+str(k) if k < 2 else 'Box'+str(k)
+    ge.createObject('cube', name, pair if k<2 else None, (2*(k%9-4),2*(k//9-4),0))
+ge.createObject('cube','Hidden',position=(0,0,-4))""")
+        image, stats = call("screenshot", document=3, camera=[0,0,20,0,0], orthoHeight=30,
+                            size=SIZE, ids=True, labelLimit=3)
+        assert stats["matchedObjects"] == 80 and len(stats["labels"]) == 3, stats
+        page = call("visible_objects", document=3, grouped=False, limit=61)
+        assert page["total"] == 81 and page["nextOffset"] == 61, page["total"]
+        tail = call("visible_objects", document=3, grouped=False, offset=page["nextOffset"])
+        items = page["items"] + tail["items"]
+        assert len({x["object"]["stableId"] for x in items}) == 81
+        assert all(x["object"]["name"] != "Hidden" for x in items)
+        assert call("visible_objects", document=3, category="bridge")["total"] == 1
+        bridges = call("visible_objects", document=3, category="bridge", grouped=False)["items"]
+        assert len(bridges) == 2
+        for item in bridges:
+            hit = call("pick_pixel", document=3, pixel=item["pixel"])["hit"]
+            assert hit["object"] == item["object"] and hit["group"]["name"] == "Pair", hit
+        target = bridges[0]["object"]["stableId"]
+        keys = [b["object"]["stableId"] for b in bridges]
+        _, pair = call("screenshot", document=3, highlight=keys)
+        first, second = pair["highlights"]
+        assert first["rgb"] != second["rgb"] and first["pixels"] and second["pixels"]
+        assert [x["object"]["stableId"] for x in pair["highlights"]] == keys
+        call("screenshot", document=3, highlight=[target,target], error=True)
+        plain, _ = call("screenshot", document=3)
+        marked, stats = call("screenshot", document=3, highlight=target)
+        assert plain != marked and stats["matchedObjects"] == 1
+        _, stats = call("screenshot", document=3, detail=target)
+        assert stats["matchedObjects"] == 1
+        assert call("pick_pixel", document=3, pixel=[200,120])["hit"]["object"]["stableId"] == target
         server.stdin.close()
         assert server.wait(timeout=10) == 0
 
@@ -95,6 +130,8 @@ if __name__ == "__main__":
         (root / "dem.png").write_bytes(dem())
         (root / "map.i3d").write_bytes(MAP)
         (root / "object.i3d").write_text('<i3D version="1.6"><Files/><Materials/><Shapes/><Scene/></i3D>')
+        (root / "grid.i3d").write_text('<i3D version="1.6"><Files/><Materials/><Shapes/><Scene>'
+                                      '<TransformGroup name="Pair" nodeId="1" lockedgroup="true"/></Scene></i3D>')
         output = root / "top.png"
         cmd = ["render", root / "map.i3d", "--output", output, "--overview", "--size", "401x241"]
         cli(*cmd)

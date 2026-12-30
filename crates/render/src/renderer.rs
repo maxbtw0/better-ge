@@ -1465,6 +1465,8 @@ struct MeshShaderInputs {
 
 mod debug_passes;
 mod icon;
+mod object_ids;
+pub use object_ids::{ObjectPixel, ObjectSurface};
 mod pipelines;
 mod local_shadows;
 pub(crate) use local_shadows::LocalCasters;
@@ -3359,7 +3361,7 @@ impl SceneRenderer {
     /// Zeichnet die Szene, bei sichtbarem Wasser mit separatem Pass für die Brechung.
     pub fn render(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, target: &mut RenderTarget) {
         self.meter.begin(encoder, &self.camera_buf, (std::mem::offset_of!(CameraUniform, day) + std::mem::offset_of!(crate::day::DayUniform, env)) as u64 + 4);
-        self.draw_scene(device, encoder, target);
+        self.draw_scene(device, encoder, target, false);
         self.meter.measure(device, encoder, target);
     }
 
@@ -3368,23 +3370,23 @@ impl SceneRenderer {
         self.meter.reset();
     }
 
-    fn draw_scene(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, target: &mut RenderTarget) {
+    fn draw_scene(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, target: &mut RenderTarget, ids: bool) {
         // Blit-Parameter (in prepare geschrieben) ins Ziel, das der Blitter bindet
         encoder.copy_buffer_to_buffer(&self.blit_params, 0, target.blit_params(), 0, std::mem::size_of::<crate::target::BlitUniform>() as u64);
         let counts = self.settings.debug_view.counts();
-        target.keep_samples = self.settings.debug_view == DebugView::QuadOverdraw;
+        target.keep_samples = ids || self.settings.debug_view == DebugView::QuadOverdraw;
         let water = (self.stats.water_draws > 0 || self.refracts()) && !counts && self.debug_passes.is_none();
         if water {
             target.prepare_water_inputs(device, &self.water_input_layout);
         }
         {
-            let mut pass = target.begin_opaque_pass(encoder, if counts { [0.0, 0.0, 0.0, 1.0] } else { self.settings.background_color() }, water);
-            self.render_opaque(&mut pass);
+            let mut pass = target.begin_opaque_pass(encoder, if counts || ids { [0.0, 0.0, 0.0, 1.0] } else { self.settings.background_color() }, water);
+            self.render_opaque(&mut pass, ids);
             if !water {
                 if self.settings.wireframe {
                     self.render_meshes(&mut pass, MaterialPass::Water, None);
                 }
-                self.render_transparent(&mut pass, None);
+                self.render_transparent(&mut pass, None, ids);
             }
         }
         if water {
@@ -3393,7 +3395,7 @@ impl SceneRenderer {
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             pass.set_bind_group(2, inputs, &[]);
             self.render_meshes(&mut pass, MaterialPass::Water, None);
-            self.render_transparent(&mut pass, Some(inputs));
+            self.render_transparent(&mut pass, Some(inputs), ids);
         }
     }
 
@@ -3403,7 +3405,7 @@ impl SceneRenderer {
             && CullVariant::ALL.iter().any(|&v| self.mesh_runs[draw_list_index(MaterialPass::Blend, v)].iter().any(|r| self.shaders.get(r.slot).is_some_and(|s| s.scene)))
     }
 
-    fn render_opaque(&self, pass: &mut wgpu::RenderPass<'_>) {
+    fn render_opaque(&self, pass: &mut wgpu::RenderPass<'_>, ids: bool) {
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         let debug = self.debug_passes.as_ref();
         let counts = self.settings.debug_view.counts();
@@ -3442,7 +3444,7 @@ impl SceneRenderer {
         } else {
             self.foliage.draw(pass, &self.material_bind_group, &self.vertices.buffer, &self.indices.buffer, &self.meshes);
         }
-        if counts {
+        if counts || ids {
             return;
         }
 
@@ -3515,9 +3517,9 @@ impl SceneRenderer {
         }
     }
 
-    fn render_transparent(&self, pass: &mut wgpu::RenderPass<'_>, scene: Option<&wgpu::BindGroup>) {
+    fn render_transparent(&self, pass: &mut wgpu::RenderPass<'_>, scene: Option<&wgpu::BindGroup>, ids: bool) {
         self.render_meshes(pass, MaterialPass::Blend, scene);
-        if self.settings.debug_view.counts() {
+        if ids || self.settings.debug_view.counts() {
             return;
         }
         let overlays = if self.settings.show_selection { selection_overlays(self.settings.selection_style, self.wire_ok) } else { Vec::new() };

@@ -185,6 +185,7 @@ fn fs_foliage_billboard(in: FoliageOut) -> @location(0) vec4<f32> {
     if (!keep || base.a < mat.params.x) {
         discard;
     }
+    if cam.debug.x < 0.0 { return object_pixel(2u, 0.0); }
     // BILLBOARD_180: Tangente entlang des Quads, Bitangente nach oben. Beide
     // Atlasansichten vor der Normalisierung mit dem Farbgewicht mischen.
     let nm = mix(s1.normal.xyz, s2.normal.xyz, in.tile_w);

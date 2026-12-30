@@ -46,10 +46,18 @@ pub(super) fn list(write: bool, python: bool, rendering: bool) -> Vec<Value> {
         );
         camera["ids"] = json!({"type":"boolean"});
         camera["time"] = json!({"type":"number","minimum":0,"maximum":86400});
-        add("screenshot","Render current edits as PNG. Optional camera settings persist per document. ids labels sampled objects with their stable IDs.",camera,&[],true,false);
+        let category = json!({"type":"string","enum":["bridge","road","building","vegetation","water","rock","other"],"description":"Estimated from scene names and asset paths"});
+        let grouped = json!({"type":"boolean","default":true,"description":"Combine parts within the nearest locked group"});
+        camera["category"] = category.clone();
+        camera["grouped"] = grouped.clone();
+        camera["highlight"] = json!({"oneOf":[key,{"type":"array","items":key,"minItems":1,"maxItems":6,"uniqueItems":true}],"description":"One node or up to six nodes in distinct colours. Returns RGB legend with visible pixel counts."});
+        camera["detail"] = key.clone();
+        camera["labelLimit"] = json!({"type":"integer","minimum":0,"maximum":200,"default":16});
+        add("screenshot","Render current edits as PNG. highlight outlines selected nodes, category outlines matching objects, detail frames and outlines a node. ids adds optional labels. Camera options persist.",camera,&[],true,false);
+        add("visible_objects","List all visible scene objects in this view by pixel coverage. Includes stable IDs, inclusive bounds and a covered pixel. Page with nextOffset. Use grouped=false to see individual nodes.",json!({"name":s,"category":category,"grouped":grouped,"limit":{"type":"integer","minimum":1,"maximum":200},"offset":{"type":"integer","minimum":0}}),&[],true,false);
         add(
             "pick_pixel",
-            "Raycast at pixel [x,y] from top left in current AI view.",
+            "Read rendered object, group and world position at pixel [x,y] from top left in current AI view.",
             json!({"pixel":{"type":"array","items":{"type":"integer","minimum":0},"minItems":2,"maxItems":2}}),
             &["pixel"],
             true,

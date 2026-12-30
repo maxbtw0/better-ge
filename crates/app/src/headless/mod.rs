@@ -1,5 +1,6 @@
 //! Windowless CLI and stateful stdio server. Rendering and Python are opt-in.
 mod gpu;
+mod objects;
 mod project;
 mod scene;
 mod tools;
@@ -19,7 +20,7 @@ const HELP: &str =
     "betterGE --headless info|check|find PATH [--scene RELATIVE.i3d] [--name NAME] [--tag TAG] [--limit N] [--offset N]
 betterGE --headless edit PATH --patch edits.json [--scene RELATIVE.i3d] (--dry-run | --output NEW.i3d|NEW.zip)
 betterGE --headless run SCRIPT.py --input PATH [--scene RELATIVE.i3d] [--output NEW.i3d|NEW.zip] [--timeout SECONDS]
-betterGE --headless render PATH --output NEW.png [--scene RELATIVE.i3d] [--size 1280x720] [--camera X,Y,Z,YAW,PITCH] [--look-at X,Y,Z] [--node ID] [--overview] [--ids]
+betterGE --headless render PATH --output NEW.png [--scene RELATIVE.i3d] [--size 1280x720] [--camera X,Y,Z,YAW,PITCH] [--look-at X,Y,Z] [--node ID] [--overview] [--ids] [--label-limit N] [--ungrouped] [--category bridge] [--highlight ID,ID | --detail ID]
 betterGE --headless --mcp --root DIRECTORY [--render] [--write [--python]]
 PATH: .i3d, mod folder, modDesc.xml or mod ZIP. Output is always JSON. See docs/headless.md.";
 
@@ -139,7 +140,8 @@ impl Session {
         let view = view::View::from_args(doc.view, prepared, &doc.map, args, if output.is_some() { 4096 } else { 1568 })?;
         let result = match name {
             "get_camera" | "set_camera" => view.info(),
-            "pick_pixel" => view.pick(prepared, &doc.map, args)?,
+            "pick_pixel" => view.pick(gpu, prepared, &doc.map, args)?,
+            "visible_objects" => view.visible(gpu, prepared, &doc.map, args)?,
             "screenshot" => {
                 let (image, mut info) = view.screenshot(gpu, prepared, &doc.map, args)?;
                 if let Some(path) = output {
@@ -159,7 +161,9 @@ impl Session {
 
     fn call(&mut self, name: &str, args: &Value) -> Result<Value> {
         match name {
-            "get_camera" | "set_camera" | "screenshot" | "pick_pixel" if self.rendering => return self.view(name, args, None),
+            "get_camera" | "set_camera" | "screenshot" | "pick_pixel" | "visible_objects" if self.rendering => {
+                return self.view(name, args, None)
+            }
             "api_reference" if self.python => {
                 let result = scripting::reference::lookup(args["search"].as_str().unwrap_or(""));
                 return Ok(json!({"reference":result}));
@@ -288,7 +292,16 @@ pub fn run(args: Vec<String>) -> Result<()> {
             "--python" => python = true,
             "--render" => rendering = true,
             "--ids" | "--overview" => camera[&a[2..]] = json!(true),
-            "--node" => camera["node"] = json!(value()?.parse::<u32>()?),
+            "--node" | "--detail" => camera[&a[2..]] = json!(value()?.parse::<u32>()?),
+            "--highlight" => {
+                camera["highlight"] = json!(value()?
+                    .split(',')
+                    .map(str::parse::<u32>)
+                    .collect::<std::result::Result<Vec<_>, _>>()?)
+            }
+            "--category" => camera["category"] = json!(value()?),
+            "--label-limit" => camera["labelLimit"] = json!(value()?.parse::<u32>()?),
+            "--ungrouped" => camera["grouped"] = json!(false),
             "--fov" | "--time" => camera[&a[2..]] = json!(value()?.parse::<f32>()?),
             "--ortho-height" => camera["orthoHeight"] = json!(value()?.parse::<f32>()?),
             "--size" => {

@@ -107,7 +107,8 @@ Jedes geöffnete Dokument hat eine eigene Kamera. Sie verwendet bei Maps die ges
 | `get_camera` | `{"document":1}` | Position, Winkel, Sichtfeld, orthografische Höhe und Bildgröße |
 | `set_camera` | `{"document":1,"camera":[10,6,20,0,0],"lookAt":[0,3,0],"fov":50}` | Kamera platzieren und auf einen Weltpunkt ausrichten |
 | `screenshot` | `{"document":1,"node":42,"ids":true,"size":[1280,720]}` | Knoten einrahmen, PNG und Metadaten einschließlich nummerierter Objekte zurückgeben |
-| `pick_pixel` | `{"document":1,"pixel":[640,360]}` | Treffer ab der linken oberen Bildecke mit Weltposition und Objekt oder Gelände, sonst `hit: null` |
+| `visible_objects` | `{"document":1,"category":"bridge","grouped":false}` | Sichtbare Knoten mit Pixelanzahl, Begrenzungsrahmen, Beispielpixel und stabiler ID |
+| `pick_pixel` | `{"document":1,"pixel":[640,360]}` | Gerenderte Oberfläche am Pixel ab der linken oberen Bildecke, Weltposition, Knoten und Gruppe, bei Hintergrund `hit: null` |
 
 `screenshot` zeigt auch ungespeicherte Änderungen. Alle Kameraoptionen von `set_camera` funktionieren direkt in `screenshot` und bleiben pro Dokument erhalten. Für einen Vorher-Nachher-Vergleich beim zweiten Bild nur `document` angeben. Mit `reset: true` wird wieder die Ausgangsperspektive gewählt.
 
@@ -115,8 +116,22 @@ Jedes geöffnete Dokument hat eine eigene Kamera. Sie verwendet bei Maps die ges
 - `node` akzeptiert eine eindeutige XML-Nummer oder die `stableId` aus `find_nodes`, `pick_pixel` oder den Bildmarkierungen. Beim Einrahmen bleibt die Blickrichtung erhalten.
 - `overview: true` zeigt das gesamte Terrain senkrecht von oben. Für einen Ausschnitt `camera` mit Pitch −90° und `orthoHeight` in Metern angeben. Eine neue `camera` ohne `orthoHeight` schaltet zurück zur Perspektive.
 - `size` ist Breite und Höhe in Pixeln, standardmäßig 1280 × 720. Jede Seite darf bei MCP 128 bis 1568 und bei der CLI 128 bis 4096 Pixel lang sein.
-- `ids: true` nummeriert bis zu 60 per Stichprobe gefundene Objekte. Die Liste `labels` ordnet Nummern den Knoten zu. Kleine oder teilweise verdeckte Objekte können fehlen. Die Pixelauswahl prüft Meshes und Gelände. Transparente Bereiche einer Textur können dabei das dahinterliegende Objekt verdecken.
+- `ids: true` setzt nummerierte Markierungen auf tatsächlich bedeckte Pixel. Die Liste `labels` ordnet die Nummern den Knoten zu. `labelLimit` begrenzt nur diese Anzeige (Standard 16, maximal 200). Bei sich überlappenden Nummern fallen einzelne Markierungen weg.
 - `time` setzt die Zeit für Render-Effekte in Sekunden (0 bis 86400). `render` in der Antwort enthält GPU, Dreiecke und Zähler für geladene und fehlende Ressourcen. Die Texturgröße ist bei Terrain auf 512, sonst auf 2048 Pixel begrenzt.
+
+### Sichtbare Objekte finden und prüfen
+
+Die GPU erzeugt bei Bedarf einen Objekt-ID-Puffer in der Auflösung der KI-Kamera. Derselbe Blick, dieselbe Renderzeit und derselbe Dokumentstand verwenden dieselben Pixeldaten. Die Zuordnung gilt für die aktuelle Perspektive. Dauerhaft innerhalb einer Sitzung den Wert `object.stableId` verwenden. Die Nummern im Bild können sich schon nach einer Kamerabewegung ändern.
+
+1. Mit `visible_objects` und `{"document":1,"category":"bridge"}` alle Brücken im Bild suchen. Für eine vollständige Liste aller Kategorien den Filter weglassen. `name` sucht nach einem Namensteil. Die Antwort enthält `total` und bis zu 200 Einträge pro Seite. Für weitere Seiten `nextOffset` als `offset` übergeben.
+2. `bounds` ist der kleinste Rahmen in Pixeln als `[links,oben,rechts,unten]` einschließlich der Randpixel. Der zurückgegebene `pixel` liegt auf der sichtbaren Fläche. Mit `pick_pixel` dort die Weltposition und das konkrete Bauteil abfragen. `grouped` fasst standardmäßig Bauteile der nächsten gesperrten I3D-Gruppe (`lockedgroup`) zusammen. Mit `false` bleibt jeder Knoten einzeln sichtbar.
+3. Mit `screenshot` und `{"document":1,"category":"bridge"}` nur die sichtbaren Flächen der Brücken türkis markieren. Für ein einzelnes Objekt oder einen Teilbaum `highlight` mit dessen ID verwenden. Bis zu sechs Ziele lassen sich gleichzeitig farblich unterscheiden, etwa mit `{"document":1,"highlight":[42,57]}`. In `highlights` stehen die RGB-Farbe und die sichtbare Pixelanzahl je Ziel in der angegebenen Reihenfolge. Eine Pixelanzahl von null bedeutet, dass in diesem Bild kein Pixel des Ziels markiert wurde. `matchedObjects` zählt die Treffer unabhängig von den Nummern. Für eine automatisch eingerahmte Nahansicht mit Markierung `detail` mit derselben ID angeben. Die Kamera übernimmt diese Perspektive.
+
+Die Kategorien `bridge`, `road`, `building`, `vegetation`, `water`, `rock` und `other` werden aus Namen, Elternknoten und Referenzpfaden geschätzt. Ungewöhnliche Namen können zu Fehlzuordnungen führen. Die ungefilterte Liste benötigt keine Klassifikation.
+
+Pro Pixel gibt es einen Treffer. Bei Kantenglättung entscheidet die größte Abdeckung der Objekte, bei Gleichstand die vordere Fläche. Vollständig verdeckte Knoten fehlen. Alpha-Tests wie bei Blättern gelten auch für die Auswahl. Bei überblendeten Materialien zählen Fragmente ab 10 % Deckkraft. Die Tiefenangabe für durchsichtige Flächen ist angenähert. Gelände und per Dichtekarte erzeugte Pflanzen erkennt `pick_pixel` als `terrain` bzw. `foliage`. Diese Flächen haben keine getrennten Objekt-IDs pro Grashalm. Die Objektliste enthält die sichtbaren Szenenknoten einschließlich der Referenzinstanzen.
+
+### PNG per CLI
 
 Die CLI schreibt jeweils eine neue PNG-Datei. Sie nimmt dieselben Kameraoptionen entgegen. Bei mehreren Szenen im Mod mit `--scene` auswählen.
 
@@ -125,6 +140,9 @@ Die CLI schreibt jeweils eine neue PNG-Datei. Sie nimmt dieselben Kameraoptionen
 & $ge --headless render "D:\Maps\map.i3d" --overview --size 2048x2048 --output karte.png | ConvertFrom-Json
 & $ge --headless render "D:\Maps\map.i3d" --camera "10,6,20,0,0" --look-at "0,3,0" --fov 50 --time 2 --output einfahrt.png | ConvertFrom-Json
 & $ge --headless render "D:\Maps\map.i3d" --camera "10,400,20,0,-90" --ortho-height 120 --output ausschnitt.png | ConvertFrom-Json
+& $ge --headless render "D:\Maps\map.i3d" --category bridge --ids --label-limit 4 --ungrouped --output bruecken.png | ConvertFrom-Json
+& $ge --headless render "D:\Maps\map.i3d" --highlight "42,57" --output markiert.png | ConvertFrom-Json
+& $ge --headless render "D:\Maps\map.i3d" --detail 42 --output detail.png | ConvertFrom-Json
 ```
 
 ## Dateien und Grenzen

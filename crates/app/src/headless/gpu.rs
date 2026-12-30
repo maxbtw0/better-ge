@@ -40,6 +40,7 @@ impl Gpu {
 }
 
 pub struct Prepared {
+    pub pixels: Option<super::objects::Frame>,
     pub document: u64,
     pub scene: SceneRenderer,
     pub sync: RenderSync,
@@ -134,6 +135,7 @@ impl Prepared {
         textures.sync_materials(map, &refs, &mut scene, device, queue);
         scene.wait_for_shaders(device, queue);
         Ok(Self {
+            pixels: None,
             document,
             scene,
             sync,
@@ -153,6 +155,7 @@ impl Prepared {
     // Pose-only edits, undo and preview changes keep geometry, textures and shaders resident.
     pub fn refresh(&mut self, gpu: &Gpu, map: &MapDocument) {
         if self.revision != map.revision() || self.preview != map.environment().preview {
+            self.pixels = None;
             self.sync = Self::instances(gpu, map, &self.table, &self.refs, &mut self.scene);
             self.revision = map.revision();
             self.preview = map.environment().preview.clone();

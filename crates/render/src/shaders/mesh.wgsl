@@ -540,6 +540,11 @@ fn shade_mesh(in: MeshOut, front: bool, mode: u32, paint: vec4<f32>) -> vec4<f32
         c *= alpha;
     }
     // FINAL_POS_FS
+    if cam.debug.x < 0.0 {
+        if mode >= 2u && alpha < 0.1 { discard; }
+        let id = select(3u + (in.debug_id & 0x03ffffffu), 2u, is_foliage);
+        return object_pixel(id, select(0.0, in.clip.z, mode >= 2u));
+    }
     // Durchsichtige Flächen nehmen nur so viel Nebel an, wie sie verdecken.
     c = distance_fog(c, in.world_pos) - distance_fog(vec3<f32>(0.0), in.world_pos) * (1.0 - alpha);
     return vec4<f32>(c, alpha);
@@ -628,6 +633,7 @@ fn fs_billboard(in: BillboardOut) -> @location(0) vec4<f32> {
     if (base.a < mat.params.x) {
         discard;
     }
+    if cam.debug.x < 0.0 { return object_pixel(3u + (in.frames.w & 0x03ffffffu), 0.0); }
     let v = normalize(cam.position.xyz - in.world_pos);
     var n = v;
     if (tex_on && mat.textures.y != 0u) {

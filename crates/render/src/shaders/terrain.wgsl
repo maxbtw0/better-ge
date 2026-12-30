@@ -804,6 +804,7 @@ fn value_overlay(lp: vec2f, dlx: vec2f, dly: vec2f) -> vec4f {
 
 @fragment
 fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
+    if cam.debug.x < 0.0 { return object_pixel(1u, 0.0); }
     let n0 = normalize(in.normal);
     let lp = in.local_xz;
     let dlx = dpdx(lp);
