@@ -209,11 +209,17 @@ pub(super) fn water(xml: &mut Document, data: &Path, log: &mut Vec<String>) -> R
     Ok(())
 }
 
-/// FS25 refuses a map without these lists.
+const MISSION: &str = "$dataS/scripts/mission00.lua";
+
+/// FS25 refuses a map without these lists and keeps the script of the mission in another folder.
 pub(super) fn start_lists(meta: &mut Document, root: &Path, changes: &mut BTreeMap<PathBuf, Vec<u8>>, log: &mut Vec<String>) -> Result<()> {
     let lists = [("defaultHandToolsXMLFilename", "handTools"), ("defaultItemsXMLFilename", "items")];
     let maps = meta.iter_tag("maps").flat_map(|n| meta.children(n).collect::<Vec<_>>()).filter(|&n| meta.tag(n) == "map").collect::<Vec<_>>();
     for map in maps {
+        if meta.get(map, "filename").is_some_and(|f| f.replace('\\', "/").eq_ignore_ascii_case("$dataS/scripts/missions/mission00.lua")) {
+            meta.set(map, "filename", MISSION);
+            log.push(t!("modDesc – mission script of the map set to {MISSION}"));
+        }
         let folder = meta.get(map, "configFilename").filter(|c| !c.starts_with('$')).and_then(|c| Some(Path::new(c.as_ref()).parent()?.to_owned())).unwrap_or_default();
         for (attr, tag) in lists {
             if meta.get_raw(map, attr).is_some_and(|v| !v.trim().is_empty()) {
@@ -443,6 +449,19 @@ mod tests {
         assert_eq!(text.matches("Environment.onCreateWater").count(), 2, "{text}");
         let normal = xml.iter_tag("File").find(|&f| xml.get_raw(f, "filename") == Some(WATER_NORMAL)).and_then(|f| xml.get_raw(f, "fileId")).unwrap();
         assert!(xml.iter_tag("Normalmap").all(|n| xml.get_raw(n, "fileId") == Some(normal)));
+        Ok(())
+    }
+
+    /// "Can't load resource 'dataS/scripts/missions/mission00.lua'" at every start of a converted map.
+    #[test]
+    fn maps_name_the_mission_script_of_fs25() -> Result<()> {
+        let lists = r#"defaultHandToolsXMLFilename="h.xml" defaultItemsXMLFilename="i.xml""#;
+        let mut meta = Document::parse(&format!(
+            r#"<modDesc><maps><map id="a" filename="$dataS/scripts/missions/mission00.lua" {lists}/><map id="b" filename="$dataS\scripts\missions\Mission00.lua" {lists}/><map id="c" filename="scripts/missions/mission00.lua" {lists}/></maps></modDesc>"#
+        ))?;
+        start_lists(&mut meta, &crate::references::tests::temp_dir("fs22_mission"), &mut BTreeMap::new(), &mut vec![])?;
+        let files = meta.iter_tag("map").map(|n| meta.get_raw(n, "filename").unwrap()).collect::<Vec<_>>();
+        assert_eq!(files, ["$dataS/scripts/mission00.lua", "$dataS/scripts/mission00.lua", "scripts/missions/mission00.lua"]);
         Ok(())
     }
 

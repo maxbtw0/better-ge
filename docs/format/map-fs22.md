@@ -146,15 +146,20 @@ FS25 findet eine `<InfoLayer>` nur mit `runtime="true"`. Landersum hatte `farmla
 Eigene Gebäudetypen brauchen `className` und `filename="$dataS/…"`, sonst sucht das Spiel das Skript in der Mod.
 Gebäude, deren Modell zum FS22-Grundspiel gehört, bekommen es als Kopie unter `extraPlaceables/`.
 
-## Textur-Arrays im `buildingShader` (Hypothese als Absturzursache, Spieltest steht aus)
+## Textur-Arrays im `buildingShader` (Absturzursache, im Spiel bestätigt am 30.12.2026)
 
 Die Varianten `USE_TEXTURE_ARRAY` und `USE_TEXTURE_ARRAY_COLOR_MASK` aus `$data/fs19support/shaders/buildingShader.xml`
 gibt es in FS25 nicht. Textur, Normal- und Glossmap bleiben dann Arrays auf Plätzen für einfache Texturen („has wrong
 type (2darray instead of 2d)“). Beide Abstürze von Landersum enden im Log zwischen der zweiten und dritten dieser
-Meldungen des Kuhstalls; ein Start davor überstand dieselbe Stelle, sicher ist die Ursache also erst nach dem Spieltest.
+Meldungen des Kuhstalls; ein Start davor überstand dieselbe Stelle. Mit aufgeteilten Arrays lädt die Map.
 - Lage = `floor(v + 8)`, V wie in der Shapes-Datei (nicht `1 − v`). Bei `COLOR_MASK` und `u < 0` kommt die Farbe aus
   `mGradientMap`, in der Vorgabe Graustufen des Rotkanals (Regel verifiziert am FS22-Shader, V-Richtung am Bild).
 - Der Konverter teilt das Mesh nach Lagen und schreibt jede Lage als einfache Textur mit eigenem Material.
 
 `<decoFoliage>` und `<paintableFoliage>`: Das Spiel liest nur `numChannels` (Vorgabe 4), `numStateChannels` nicht
 (verifiziert an `FoliageSystem.lua`). Steine haben drei Kanäle und brauchen die Angabe.
+
+## Missionsskript in der modDesc (verifiziert an SDK-Maps und `MapManager.lua`, Spieltest steht aus)
+
+FS25 hat das Skript unter `$dataS/scripts/mission00.lua`, FS22 unter `$dataS/scripts/missions/mission00.lua`. Mit dem alten
+Pfad meldet das Spiel beim Start „Can't load resource“. Die Map lädt trotzdem, weil `Mission00` schon vom Spiel geladen ist.

@@ -43,6 +43,8 @@ for tag in re.findall(r"<map\s[^>]*>", desc):
             bad.append(f"modDesc: {name} missing")
         elif not file.startswith("$") and not os.path.isfile(os.path.join(mod, file)):
             bad.append(f"modDesc: {file} does not exist")
+    if "scripts/missions/" in (attr(tag, "filename") or ""):
+        bad.append("modDesc: mission script in the folder of FS22")
     config = read(os.path.join(mod, attr(tag, "configFilename")))
     scene = os.path.join(mod, re.search(r"<filename>\s*([^<]*?)\s*</filename>", config)[1])
 

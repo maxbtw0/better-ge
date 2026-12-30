@@ -4974,5 +4974,6 @@
  "{count} plant material(s) of FS22 no longer change color with the seasons, FS25 needs other textures for it": "{count} Pflanzenmaterial(ien) aus dem FS22 färben sich nicht mehr mit den Jahreszeiten, FS25 braucht dafür andere Texturen",
  "Texture arrays of FS22 split – {layers} layer(s) got their own texture, {count} mesh(es) divided": "Textur-Arrays aus dem FS22 aufgeteilt – {layers} Lage(n) mit eigener Textur, {count} Mesh(es) geteilt",
  "Check – {name}: {crossing} triangles over several texture layers assigned by centroid.": "Prüfen – {name}: {crossing} Dreiecke über mehreren Texturlagen nach dem Schwerpunkt zugeordnet.",
- "Check – texture array {name} not readable, material without texture: {e}": "Prüfen – Textur-Array {name} nicht lesbar, Material ohne Textur: {e}"
+ "Check – texture array {name} not readable, material without texture: {e}": "Prüfen – Textur-Array {name} nicht lesbar, Material ohne Textur: {e}",
+ "modDesc – mission script of the map set to {MISSION}": "modDesc – Missionsskript der Map auf {MISSION} gesetzt"
 }
