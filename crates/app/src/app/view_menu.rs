@@ -261,7 +261,7 @@ impl App {
         let v = &mut self.panels.viewport;
         let soft = v.render_settings.soft_shadows;
         if ui
-            .button(t!("{}Toggle soft shadows", if soft { "✔ " } else { "" }))
+            .button(t!("{}Toggle soft shadows", if soft { format!("{} ", icons::CHECK) } else { String::new() }))
             .on_hover_text(if soft { t!("Currently: soft shadows (PCF)") } else { t!("Currently: hard shadows") })
             .clicked()
         {

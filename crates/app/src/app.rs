@@ -207,9 +207,7 @@ impl BetterGeApp {
         let ctx = &cc.egui_ctx;
         logs.set_repaint_context(ctx.clone());
 
-        let mut fonts = egui::FontDefinitions::default();
-        egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-        ctx.set_fonts(fonts);
+        ctx.set_fonts(ui_fonts());
         config.theme().apply(ctx);
 
         let mut supports_wireframe = false;
@@ -3038,6 +3036,31 @@ fn coalesce_rects(rects: &[[usize; 4]]) -> Vec<[usize; 4]> {
         v.sort_unstable();
         v.dedup();
         v
+    }
+}
+
+/// Schriften der Oberfläche samt Symbolen.
+fn ui_fonts() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    // Der Oberflächenschrift fehlen Pfeile, Hack ergänzt sie
+    fonts.families.entry(egui::FontFamily::Proportional).or_default().push("Hack".into());
+    fonts
+}
+
+#[cfg(test)]
+mod font_tests {
+    use eframe::egui;
+
+    #[test]
+    fn ui_font_shows_arrows() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(super::ui_fonts());
+        let _ = ctx.run_ui(Default::default(), |_| {});
+        // Alle Sonderzeichen, die in Texten der Oberfläche vorkommen
+        let font = egui::FontId::proportional(14.0);
+        let missing: String = "→↑↓−–•…×°²≤≥›●■“”„€".chars().filter(|c| !ctx.fonts_mut(|f| f.has_glyph(&font, *c))).collect();
+        assert!(missing.is_empty(), "{missing}");
     }
 }
 

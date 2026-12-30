@@ -568,7 +568,7 @@ fn add_form(ui: &mut egui::Ui, st: &mut FoliageLayersState, map: &mut MapDocumen
                 ui.selectable_value(&mut st.add.target, None, t!("New density map"));
                 for (i, m) in fs.multi_layers.iter().enumerate() {
                     let fit = m.fit(t.state_channels);
-                    let mark = if fit == FoliageFit::Fits { "" } else { "  ⚠" };
+                    let mark = if fit == FoliageFit::Fits { String::new() } else { format!("  {}", icons::WARNING) };
                     ui.selectable_value(&mut st.add.target, Some(i), format!("{} ({}){mark}", layer_name(m), capacity(m)));
                 }
             });
