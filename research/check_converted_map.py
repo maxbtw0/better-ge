@@ -22,7 +22,8 @@ def attr(tag, name):
 
 
 def dds(path):
-    """Format, size and mip count from the header."""
+    """Format, size, mip count and what the engine really reads of it: mips only with their flag in the caps, the
+    channels of BC7 only from the field that the texture tool of GIANTS writes (0xc: with alpha)."""
     path = os.path.splitext(path)[0] + ".dds"
     if not os.path.isfile(path):
         return None
@@ -30,7 +31,8 @@ def dds(path):
         b = f.read(148)
     n = lambda o: int.from_bytes(b[o:o + 4], "little")
     code = b[84:88]
-    return (n(128) if code == b"DX10" else code.decode("ascii", "replace"), n(16), n(12), n(28))
+    return (n(128) if code == b"DX10" else code.decode("ascii", "replace"), n(16), n(12), n(28) if n(108) & 0x400000 else 1,
+            hex(n(40)) if code == b"DX10" and n(128) == 98 else "-")
 
 
 desc = read(os.path.join(mod, "modDesc.xml"))

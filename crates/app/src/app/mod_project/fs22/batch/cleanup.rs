@@ -96,20 +96,31 @@ fn parents(meta: &Document, known: &Known, ty: i3dxml::NodeId) -> BTreeSet<Strin
     all
 }
 
+/// Specializations of one type that register the same function; the game then refuses the whole type.
+/// The first is dropped when the base type brings the second.
+const CLASHES: [(&str, &str); 1] = [("windTurbine", "solarPanels")];
+
 /// FS25 types already contain some specializations that mods added in FS22.
 pub(super) fn inherited(meta: &mut Document, known: &Known, log: &mut Vec<String>) -> Result<()> {
     let mut doubled = vec![];
+    let mut clashing = vec![];
     for ty in meta.iter_tag("type") {
         let above = parents(meta, known, ty);
         for (name, n) in specializations(meta, ty) {
             if above.contains(&name) {
                 doubled.push((meta.get_raw(ty, "name").unwrap_or("?").to_owned(), name, n));
+            } else if let Some((_, base)) = CLASHES.iter().find(|(own, base)| *own == name && above.contains(*base)) {
+                clashing.push((meta.get_raw(ty, "name").unwrap_or("?").to_owned(), name, *base, n));
             }
         }
     }
     for (ty, name, n) in doubled {
         meta.remove(n)?;
         log.push(t!("Type {ty} · {name} removed, already part of the base type in FS25"));
+    }
+    for (ty, name, base, n) in clashing {
+        meta.remove(n)?;
+        log.push(t!("Check – type {ty} · {name} removed, FS25 cannot combine it with {base} of the base type"));
     }
     Ok(())
 }
@@ -250,6 +261,18 @@ mod tests {
             .map(|n| (meta.get_raw(meta.parent(n).unwrap(), "name").unwrap(), meta.get_raw(n, "name").unwrap()))
             .collect::<Vec<_>>();
         assert_eq!(left, [("p", "own"), ("t", "solarPanels")]);
+        Ok(())
+    }
+
+    /// Barns of FS25 have solar panels, which define the same function as the wind turbine. The type would not load.
+    #[test]
+    fn specializations_that_clash_with_the_parent_are_removed() -> Result<()> {
+        let mut meta = Document::parse(
+            r#"<modDesc><placeableTypes><type name="barn" parent="cowHusbandryBarnMilk"><specialization name="windTurbine"/><specialization name="own"/></type><type name="mill" parent="simplePlaceable"><specialization name="windTurbine"/></type></placeableTypes></modDesc>"#,
+        )?;
+        inherited(&mut meta, &known(), &mut vec![])?;
+        let left = meta.iter_tag("specialization").map(|n| meta.get_raw(n, "name").unwrap()).collect::<Vec<_>>();
+        assert_eq!(left, ["own", "windTurbine"]);
         Ok(())
     }
 

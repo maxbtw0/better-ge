@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use assets::encode::{compress, DdsFormat};
+use assets::encode::{compress, DdsFormat, with_mips};
 use assets::{dds, LoadOptions, TextureData};
 
 use super::{invalid, Result};
@@ -71,6 +71,8 @@ struct Layout {
     size: (u32, u32),
     mips: u32,
     format: DdsFormat,
+    /// Marked as four channels.
+    alpha: bool,
 }
 
 fn layout(bytes: &[u8]) -> Option<Layout> {
@@ -80,7 +82,11 @@ fn layout(bytes: &[u8]) -> Option<Layout> {
         (b"DX10", [98, 0, 0, 0]) => DdsFormat::Bc7,
         _ => return None,
     };
-    Some(Layout { size: (info.width, info.height), mips: info.mip_count.max(1), format })
+    // What the engine reads: more than one mip only with the flag for it, the channels of BC7 only from this field.
+    let word = |o: usize| u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
+    let mips = if word(108) & 0x40_0000 != 0 { info.mip_count.max(1) } else { 1 };
+    let alpha = format == DdsFormat::Bc7 && word(40) & 4 != 0;
+    Some(Layout { size: (info.width, info.height), mips, format, alpha })
 }
 
 /// Bilinear, ground textures tile at their edges.
@@ -145,11 +151,7 @@ pub(super) fn matching(file: &Path, reference: &Path, gloss: Option<&Path>) -> R
         let (w, h) = t.mip_size(level);
         data.extend(compress(w, h, &t.mips[level], want.format));
     }
-    let (code, dxgi) = match want.format {
-        DdsFormat::Bc1 => (b"DXT1", None),
-        DdsFormat::Bc7 => (b"DX10", Some(98)),
-    };
-    Ok(Some(dds::build(want.size.0, want.size.1, want.mips, code, dxgi, &data)))
+    Ok(Some(with_mips(want.size.0, want.size.1, want.mips, want.format, &data)))
 }
 
 #[cfg(test)]
@@ -165,10 +167,7 @@ mod tests {
     fn plain(size: u32, rgba: [u8; 4], format: DdsFormat, mips: u32) -> Vec<u8> {
         let t = TextureData::from_rgba8(size, size, rgba.repeat((size * size) as usize));
         let data = (0..mips as usize).flat_map(|l| compress(t.mip_size(l).0, t.mip_size(l).1, &t.mips[l], format)).collect::<Vec<_>>();
-        match format {
-            DdsFormat::Bc1 => dds::build(size, size, mips, b"DXT1", None, &data),
-            DdsFormat::Bc7 => dds::build(size, size, mips, b"DX10", Some(98), &data),
-        }
+        with_mips(size, size, mips, format, &data)
     }
 
     #[test]
@@ -177,7 +176,7 @@ mod tests {
         for size in [8, 16, 32] {
             let old = file(&format!("old{size}"), &plain(size, [120, 130, 20, 110], DdsFormat::Bc7, 2));
             let new = matching(&old, &reference, None).unwrap().expect("BC7 has to change");
-            assert_eq!(layout(&new), Some(Layout { size: (16, 16), mips: 3, format: DdsFormat::Bc1 }));
+            assert_eq!(layout(&new), Some(Layout { size: (16, 16), mips: 3, format: DdsFormat::Bc1, alpha: false }));
             assert_eq!(new.len(), std::fs::read(&reference).unwrap().len());
             let px = assets::load_texture_bytes(&new, &LoadOptions { max_size: 16 }).unwrap().decode_level(0).unwrap();
             // The gloss in the blue channel stays, the unused alpha is gone.
@@ -185,6 +184,12 @@ mod tests {
             std::fs::remove_file(old).unwrap();
         }
         assert_eq!(matching(&reference, &reference, None).unwrap(), None);
+        // Same picture data, but the engine would ignore the mips of this header.
+        let mut bare = std::fs::read(&reference).unwrap();
+        bare[108..112].copy_from_slice(&0x1000u32.to_le_bytes());
+        let bare = file("bare", &bare);
+        assert!(matching(&bare, &reference, None).unwrap().is_some());
+        std::fs::remove_file(bare).unwrap();
         std::fs::remove_file(reference).unwrap();
     }
 

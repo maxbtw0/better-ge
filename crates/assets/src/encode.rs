@@ -327,22 +327,33 @@ pub fn compress(width: u32, height: u32, rgba: &[u8], format: DdsFormat) -> Vec<
     out
 }
 
+/// DDS aus komprimierten Stufen, Kopf wie vom Texture-Tool von GIANTS (`docs/format/icons.md`). Die Engine liest nur so
+/// alle Mip-Stufen und die Kanalzahl von BC7.
+pub fn with_mips(width: u32, height: u32, mips: u32, format: DdsFormat, data: &[u8]) -> Vec<u8> {
+    use std::hash::Hasher;
+    let (code, dxgi, flags, block, content) = match format {
+        DdsFormat::Bc7 => (b"DX10", Some(98), 0x21007u32, 0, 0xcu32),
+        DdsFormat::Bc1 => (b"DXT1", None, 0xa1007, 8, 0x8),
+    };
+    let mut b = dds::build(width, height, mips, code, dxgi, data);
+    let mut put = |o: usize, v: &[u8]| b[o..o + v.len()].copy_from_slice(v);
+    put(8, &flags.to_le_bytes());
+    // Größe der ersten Stufe, nur bei BC1
+    put(20, &(width.div_ceil(4) * height.div_ceil(4) * block).to_le_bytes());
+    put(32, &0x288a_e8d9u32.to_le_bytes());
+    put(40, &content.to_le_bytes());
+    for part in 0..2u8 {
+        let mut id = std::hash::DefaultHasher::new();
+        id.write_u8(part);
+        id.write(data);
+        put(44 + 8 * part as usize, &id.finish().to_le_bytes());
+    }
+    b
+}
+
 /// DDS mit einer Stufe (ohne Mipmaps), wie die Icons des Basegames und der meisten Mods.
 pub fn dds(width: u32, height: u32, rgba: &[u8], format: DdsFormat) -> Vec<u8> {
-    let data = compress(width, height, rgba, format);
-    match format {
-        DdsFormat::Bc7 => {
-            let mut b = dds::build(width, height, 1, b"DX10", Some(98), &data);
-            b[8..12].copy_from_slice(&0x21007u32.to_le_bytes());
-            b
-        }
-        DdsFormat::Bc1 => {
-            let mut b = dds::build(width, height, 1, b"DXT1", None, &data);
-            b[8..12].copy_from_slice(&0xa1007u32.to_le_bytes());
-            b[20..24].copy_from_slice(&(data.len() as u32).to_le_bytes());
-            b
-        }
-    }
+    with_mips(width, height, 1, format, &compress(width, height, rgba, format))
 }
 
 /// PNG mit Alpha (sRGB).
@@ -398,6 +409,23 @@ mod tests {
             sum += (p[3] as f64 - q[3] as f64).powi(2);
         }
         (10.0 * (255.0 * 255.0 / (sum / a.len() as f64)).log10()) as f32
+    }
+
+    /// Köpfe, die `textureTool.exe` (GIANTS Editor 10.0.14) zu einem Rauschbild 64×64 schreibt.
+    #[test]
+    fn headers_with_mips_match_the_texture_tool() {
+        let word = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+        let of = |f, seed: u8| with_mips(64, 64, 7, f, &[seed; 5456]);
+        for (format, flags, pitch, content, len) in [(DdsFormat::Bc7, 0x21007, 0, 0xc, 148), (DdsFormat::Bc1, 0xa1007, 0x800, 0x8, 128)] {
+            let b = of(format, 1);
+            assert_eq!([8, 20, 28, 32, 36, 40, 108].map(|o| word(&b, o)), [flags, pitch, 7, 0x288ae8d9, 0, content, 0x401000]);
+            assert_eq!(b.len(), len + 5456);
+            assert_ne!(b[44..60], of(format, 2)[44..60], "one id per picture");
+            assert_eq!(b[44..60], of(format, 1)[44..60]);
+        }
+        // Eine Stufe: ohne Mip-Kennzeichen.
+        assert_eq!(word(&dds(4, 4, &[9; 64], DdsFormat::Bc7), 108), 0x1000);
+        assert_eq!(word(&dds(4, 4, &[9; 64], DdsFormat::Bc7), 40), 0xc);
     }
 
     #[test]

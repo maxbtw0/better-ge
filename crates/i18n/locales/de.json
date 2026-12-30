@@ -4958,5 +4958,6 @@
  "modDesc – {attr} added, FS25 does not load the map without it": "modDesc – {attr} ergänzt, ohne das Attribut lädt der FS25 die Map nicht",
  "Error – vehicle shader materials of the map stay as in FS22: {e}": "Fehler – Materialien der Map mit Fahrzeug-Shader bleiben wie im FS22: {e}",
  "Check – shape {id} is already damaged in the original and stays unchanged.": "Prüfen – Shape {id} ist schon im Original beschädigt und bleibt unverändert.",
- "Textures of filling types completed with relief and settings of FS25 – {}": "Texturen der Füllsorten mit Relief und Werten des FS25 ergänzt – {}"
+ "Textures of filling types completed with relief and settings of FS25 – {}": "Texturen der Füllsorten mit Relief und Werten des FS25 ergänzt – {}",
+ "Check – type {ty} · {name} removed, FS25 cannot combine it with {base} of the base type": "Prüfen – Typ {ty} · {name} entfernt, FS25 kann das nicht mit {base} des Grundtyps verbinden"
 }

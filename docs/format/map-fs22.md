@@ -76,13 +76,20 @@ Trigger nach ihren alten Bits.
   und `displacement`. Fehlt eine, meldet das Spiel „Failed to create terrain fill layer. Fill type 'X' does not have
   textures defined!“ für jede Sorte aus `densityMapHeightTypes`. `specular` liest FS25 nicht mehr.
 - **Format:** im Basegame Diffuse BC7 und Normal Map BC1, je 1024² mit 9 Stufen, Relief BC4 (512² und 32²). Eigene
-  Bilder der Map werden umgewandelt und liegen unter `fs22/fillPlanes/`; Originale bleiben nur, wenn Modelle sie benutzen. Dass das Spiel
-  abweichende Formate hier ablehnt wie beim Boden: **Hypothese**.
+  Bilder der Map werden umgewandelt und liegen unter `fs22/fillPlanes/`; Originale bleiben nur, wenn Modelle sie
+  benutzen. Weicht eine Datei ab, meldet das Spiel dasselbe wie beim Boden (verifiziert, Spiel-Log). Dazu gehören auch
+  die Felder im DDS-Kopf, siehe [icons.md](icons.md).
 - **Glanz (Hypothese, aus Messwerten):** Der Blaukanal der Normal Map liegt im FS25 bei 0,1–0,33, im FS22 war er die
   Z-Achse (um 0,9). Der Rotkanal der FS22-Specular-Map (0,07–0,13) wandert deshalb dorthin.
 - **Relief und Werte** kommen von einer ähnlichen Sorte des Basegames (`fills.rs`): gleiche Diffuse, dann Wörter im Namen
   (Stroh, Silage, Heu, Schwad), dann Schüttwinkel und Aussehen.
 - Doppelte Einträge in den Listen der Map fallen weg.
+
+## Gebäudetypen
+
+- **`windTurbine` in Ställen (verifiziert, Spiel-Log):** `baseHusbandry` enthält im FS25 `solarPanels`. Beide
+  Spezialisierungen registrieren `updateHeadRotation`, der Typ lädt dann nicht. FS22-Maps drehen damit Lüfter. Der
+  Konverter nimmt `windTurbine` heraus, die Lüfter stehen still.
 
 ## Szene
 

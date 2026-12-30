@@ -20,6 +20,19 @@ Mod-Ordner des Nutzers, ausgelesen über Header und dekodierte Pixel. **Verifizi
 - Better GE schreibt genau diese Köpfe (Test `basegame_store_images_survive_recompression`: Kopf byte-gleich; Originale
   dekodiert und neu komprimiert: Median 44 dB, schlechtestes Bild 37,6 dB).
 
+### Kopf aller GIANTS-Texturen (verifiziert am Basegame und an `textureTool.exe` aus GE 10.0.14)
+
+| Offset | Wert | Bedeutung |
+|---|---|---|
+| 32 | `0x288ae8d9` | Kennung des Texture-Tools |
+| 40 | `0xC` / `0x8` | mit / ohne Alpha (BC7: beides, BC1 und BC4: `0x8`) |
+| 44 | 16 Byte | Prüfwert des Originalbilds. Gleiche BC-Daten aus verschiedenen Bildern haben verschiedene Werte, aus der DDS lässt er sich also nicht nachrechnen. Better GE schreibt einen eigenen Wert je Bild |
+| 108 | `0x401000` | Caps mit Mip-Stufen, `0x1000` ohne |
+
+Spiel-Log vom 30.12.2026 zu Dateien ohne diese Felder: „(BC7) has undefined channel count, assuming 3 channels“ und
+„mipmap count 0 vs 8“. Ohne `0x400000` in den Caps liest die Engine nur die erste Stufe, auch wenn die Anzahl im Kopf
+steht. In einem Textur-Array passt die Datei dann nicht zu den anderen. BC1 ohne Kennung meldet das Spiel nicht.
+
 ## Bildaufbau (verifiziert)
 
 | Median, 512 px | Fahrzeuge (611) | Gebäude (410) |
