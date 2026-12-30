@@ -5,16 +5,13 @@ Was heute schon geht und wo es noch hakt, steht in der [README](README.md).
 
 ## Als Nächstes
 
-- **Erstes Release** mit Installer, der alles Nötige mitbringt
-- **Konverter FS22 → FS25:** mehr Mods im Spiel testen, weniger Nacharbeit bei Shop-Einträgen, Animationen und Materialien, ganze Maps zuverlässiger übernehmen
-- **Spieltests:** Straßenverkehr aus dem Road Toolkit, animierte Tore, gesetzte Gebäude und neue Mods aus Spielinhalt
+- **Konverter FS22 → FS25 ausbauen:** mehr Mods im Spiel testen, weniger Nacharbeit bei Shop-Einträgen, Animationen und Materialien, ganze Maps zuverlässiger übernehmen
 
 ## Geplant
 
 ### Fahrzeuge und Gebäude
-- Schmutz, Kratzer, Schnee, Nässe und Lichter per Regler ansehen
 - Füllstände im Fahrzeug simulieren
-- Zwillingsräder in Config-Vorschau und Shop-Bild
+- Verbindungsringe zwischen Zwillingsrädern in Config-Vorschau und Shop-Bild
 - Sounds im Placeable Toolkit anhören
 
 ### Maps
@@ -25,7 +22,7 @@ Was heute schon geht und wo es noch hakt, steht in der [README](README.md).
 - Gebäude bearbeiten, die nur in der `placeables.xml` stehen
 
 ### Darstellung
-- Füllgut-Haufen, Partikel und Nachbearbeitungseffekte
+- Partikel und Nachbearbeitungseffekte
 - Wind, Jahreszeiten und Pflanzreihen in der Vegetation
 - Wassersimulation mit Schaum, Volumenwolken und Bodennebel
 - Weitere Shader mit dem GIANTS Editor abgleichen
@@ -34,18 +31,21 @@ Was heute schon geht und wo es noch hakt, steht in der [README](README.md).
 - Skinning und Animationen beim Import von glTF und FBX
 - Modifier und Shape Keys über die Blender-Bridge anwenden
 - Billboards für Bäume und Pflanzen erzeugen
-- Spielnamen und DLC-Inhalte im Asset Browser
 - Dateiauswahl in Skriptfenstern
 
 ## Ideen
 
 Noch nicht entschieden:
 
-- Straßen aus OpenStreetMap übernehmen
-- Bahnstrecken und Splines für KI-Helfer
-- Heightmap-Stempel und automatische Bodentexturen
-- Früchte und `sound.xml` einer Map verwalten
+- **Multifruit auf Knopfdruck:** ein fertiges Multifruit-Pack auswählen und direkt in die Map einbauen
+- **Prefab-Browser** für eigene, wiederverwendbare Objektgruppen
+- **Mehr Werkzeuge für Fahrzeuge**
 
 ## Nicht geplant
 
-- **Lua-Skripte des GIANTS Editors ausführen.** Better GE setzt auf Python.
+- **Skripte aus dem GIANTS Editor übernehmen.** Better GE setzt auf eigene Werkzeuge und Python.
+- **Lua-Skripte im Konverter FS22 → FS25 umschreiben.** Mods mit eigenen Skripten brauchen dafür Handarbeit.
+
+## Danke
+
+Better GE baut auf der Arbeit anderer aus der Community auf. Wer das ist, steht in der [README](README.md#danke).

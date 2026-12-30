@@ -93,8 +93,7 @@ Jeder Lauf ist ein Undo-Schritt. Über **MCP** können auch KI-Programme wie Cla
 Better GE ist in Entwicklung. Arbeite mit Kopien deiner Mods und prüfe das Ergebnis im Spiel. Das sind die größten Baustellen:
 
 - **Der Konverter FS22 → FS25 ist nicht ausgereift.** Er nimmt dir viel Handarbeit ab, liefert aber nicht immer einen fertigen Mod. In einer Testsammlung aus 52 Mods blieben zuletzt (23.12.2026) bei neun Punkte offen, die du selbst entscheiden musst. Auch ein Protokoll ohne Befund ersetzt keinen Spieltest. Eigene Lua-Skripte schreibt er nicht um, und die Konvertierung ganzer Maps ist noch neu. [Mehr zum Konverter](docs/fs22-konverter.md)
-- **Das Bild gleicht dem Spiel nicht in allem.** Lack, Glas und Licht liegen nah am GIANTS Editor, viele Spezialshader sind aber noch nicht verglichen. Es fehlen Füllgut-Haufen, Partikel, Wind in Gras und Feldfrüchten und die Wassersimulation.
-- **Einiges wartet auf den Spieltest.** Das betrifft vor allem Straßenverkehr, animierte Tore und Gebäude, die mit Better GE auf die Map gesetzt wurden.
+- **Das Bild gleicht dem Spiel nicht in allem.** Lack, Glas und Licht liegen nah am GIANTS Editor, viele Spezialshader sind aber noch nicht verglichen. Es fehlen Partikel, Wind in Gras und Feldfrüchten und die Wassersimulation.
 - **Lua-Skripte des GIANTS Editors laufen nicht.** Viele bekannte Helfer sind als Python-Werkzeug schon eingebaut, deine eigenen musst du übertragen.
 - **Manche Fenster fehlen noch**, zum Beispiel für Partikel und Nachbearbeitungseffekte.
 
@@ -121,6 +120,17 @@ cargo run --release -p app -- "C:\Mods\MeinMod\fahrzeug.i3d"
 `py -3.12 packaging/build.py` baut zusätzlich den Installer und das Blender-Add-on nach `dist/`.
 
 [Architektur](docs/architecture.md) · [Dateiformate](docs/format) · [Python-API](crates/scripting/src/api.rs) · [Blender-Bridge](docs/format/blender-bridge.md) · [Tests im GIANTS Editor](docs/ge-tests.md) · [Roadmap](ROADMAP.md)
+
+## Danke
+
+Ohne diese Projekte gäbe es Better GE so nicht:
+
+- [I3DShapesTool](https://github.com/Donkie/I3DShapesTool) von Donkie · Entschlüsselung und Aufbau der `.i3d.shapes`, die Schlüsseltabelle stammt von dort
+- [blender-i3d-importer](https://github.com/nadine-brinkmann/blender-i3d-importer) von nadine-brinkmann · Wissen über die neueren Shapes-Versionen des FS25
+- [I3D-Blender-Addon](https://github.com/StjerneIdioten/I3D-Blender-Addon) von StjerneIdioten · Wissen über die Attribute der I3D
+- [grleconvert](https://github.com/Paint-a-Farm/grleconvert) von Paint-a-Farm · Wissen über GRLE- und GDM-Dateien
+- [I3dShapes](https://github.com/VirRus77/I3dShapes) von VirRus77 · frühe Beschreibungen des Shapes-Formats
+- [Bullet](https://github.com/bulletphysics/bullet3) und [Recast](https://github.com/recastnavigation/recastnavigation) · Vorlage für Kollisionen und Navigationsmeshes
 
 ## Lizenz
 
