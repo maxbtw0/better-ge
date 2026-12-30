@@ -4957,5 +4957,6 @@
  "Water set up for FS25 – {} materials, {count} surfaces": "Wasser für den FS25 eingerichtet – {} Materialien, {count} Flächen",
  "modDesc – {attr} added, FS25 does not load the map without it": "modDesc – {attr} ergänzt, ohne das Attribut lädt der FS25 die Map nicht",
  "Error – vehicle shader materials of the map stay as in FS22: {e}": "Fehler – Materialien der Map mit Fahrzeug-Shader bleiben wie im FS22: {e}",
- "Check – shape {id} is already damaged in the original and stays unchanged.": "Prüfen – Shape {id} ist schon im Original beschädigt und bleibt unverändert."
+ "Check – shape {id} is already damaged in the original and stays unchanged.": "Prüfen – Shape {id} ist schon im Original beschädigt und bleibt unverändert.",
+ "Textures of filling types completed with relief and settings of FS25 – {}": "Texturen der Füllsorten mit Relief und Werten des FS25 ergänzt – {}"
 }

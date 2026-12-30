@@ -83,7 +83,7 @@ fn layout(bytes: &[u8]) -> Option<Layout> {
     Some(Layout { size: (info.width, info.height), mips: info.mip_count.max(1), format })
 }
 
-/// Nearest whole factor per axis: ground textures are powers of two.
+/// Bilinear, ground textures tile at their edges.
 fn resize(t: &mut TextureData, (w, h): (u32, u32)) {
     t.limit_size(w.max(h));
     let (tw, th) = (t.width, t.height);
@@ -91,30 +91,55 @@ fn resize(t: &mut TextureData, (w, h): (u32, u32)) {
         return;
     }
     let src = &t.mips[0];
+    let axis = |v: u32, to: u32, from: u32| {
+        let p = (v as f32 + 0.5) * from as f32 / to as f32 - 0.5;
+        let low = p.floor();
+        ((low as i32).rem_euclid(from as i32) as u32, (low as i32 + 1).rem_euclid(from as i32) as u32, p - low)
+    };
     let mut px = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
+        let (y0, y1, fy) = axis(y, h, th);
         for x in 0..w {
-            let at = ((y * th / h * tw + x * tw / w) * 4) as usize;
-            px.extend_from_slice(&src[at..at + 4]);
+            let (x0, x1, fx) = axis(x, w, tw);
+            for c in 0..4 {
+                let at = |x: u32, y: u32| src[((y * tw + x) * 4 + c) as usize] as f32;
+                let top = at(x0, y0) * (1.0 - fx) + at(x1, y0) * fx;
+                let bottom = at(x0, y1) * (1.0 - fx) + at(x1, y1) * fx;
+                px.push((top * (1.0 - fy) + bottom * fy).round() as u8);
+            }
         }
     }
     *t = TextureData::from_rgba8(w, h, px);
 }
 
+fn picture(bytes: &[u8], size: (u32, u32)) -> Result<TextureData> {
+    let p = assets::load_texture_bytes(bytes, &LoadOptions { max_size: u32::MAX }).map_err(invalid)?;
+    let mut t = TextureData::from_rgba8(p.width, p.height, p.decode_level(0).map_err(invalid)?);
+    resize(&mut t, size);
+    Ok(t)
+}
+
 /// `file` as DDS with the layout of `reference`. `None` if it has that layout already.
-pub(super) fn matching(file: &Path, reference: &Path) -> Result<Option<Vec<u8>>> {
+///
+/// `gloss` is the specular map of a normal map from FS22: its red channel moves into the blue one of the normal map,
+/// where FS25 reads how smooth the surface is.
+pub(super) fn matching(file: &Path, reference: &Path, gloss: Option<&Path>) -> Result<Option<Vec<u8>>> {
     let read = |path: &Path| -> Result<Vec<u8>> {
         let path = assets::resolve_texture_path(path).ok_or_else(|| invalid(t!("Texture missing: {}", path.display())))?;
         std::fs::read(&path).map_err(|source| crate::SceneError::Io { path, source })
     };
     let bytes = read(file)?;
     let want = layout(&read(reference)?).ok_or_else(|| invalid(t!("Unknown texture format: {}", reference.display())))?;
-    if layout(&bytes) == Some(want) {
+    if layout(&bytes) == Some(want) && gloss.is_none() {
         return Ok(None);
     }
-    let picture = assets::load_texture_bytes(&bytes, &LoadOptions { max_size: u32::MAX }).map_err(invalid)?;
-    let mut t = TextureData::from_rgba8(picture.width, picture.height, picture.decode_level(0).map_err(invalid)?);
-    resize(&mut t, want.size);
+    let mut t = picture(&bytes, want.size)?;
+    if let Some(gloss) = gloss {
+        let gloss = picture(&read(gloss)?, want.size)?;
+        let mut px = std::mem::take(&mut t.mips[0]);
+        px.chunks_exact_mut(4).zip(gloss.mips[0].chunks_exact(4)).for_each(|(p, g)| p[2] = g[0]);
+        t = TextureData::from_rgba8(want.size.0, want.size.1, px);
+    }
     let mut data = Vec::new();
     for level in 0..want.mips as usize {
         let (w, h) = t.mip_size(level);
@@ -151,7 +176,7 @@ mod tests {
         let reference = file("reference", &plain(16, [128, 128, 90, 255], DdsFormat::Bc1, 3));
         for size in [8, 16, 32] {
             let old = file(&format!("old{size}"), &plain(size, [120, 130, 20, 110], DdsFormat::Bc7, 2));
-            let new = matching(&old, &reference).unwrap().expect("BC7 has to change");
+            let new = matching(&old, &reference, None).unwrap().expect("BC7 has to change");
             assert_eq!(layout(&new), Some(Layout { size: (16, 16), mips: 3, format: DdsFormat::Bc1 }));
             assert_eq!(new.len(), std::fs::read(&reference).unwrap().len());
             let px = assets::load_texture_bytes(&new, &LoadOptions { max_size: 16 }).unwrap().decode_level(0).unwrap();
@@ -159,8 +184,21 @@ mod tests {
             assert!(px.chunks(4).all(|p| p[2].abs_diff(20) < 6 && p[3] == 255), "{:?}", &px[..4]);
             std::fs::remove_file(old).unwrap();
         }
-        assert_eq!(matching(&reference, &reference).unwrap(), None);
+        assert_eq!(matching(&reference, &reference, None).unwrap(), None);
         std::fs::remove_file(reference).unwrap();
+    }
+
+    #[test]
+    fn gloss_moves_into_the_normal_map() {
+        let normal = file("gloss_normal", &plain(16, [128, 128, 250, 255], DdsFormat::Bc1, 3));
+        let specular = file("gloss_specular", &plain(8, [24, 200, 0, 255], DdsFormat::Bc1, 2));
+        let new = matching(&normal, &normal, Some(&specular)).unwrap().unwrap();
+        let t = assets::load_texture_bytes(&new, &LoadOptions { max_size: 16 }).unwrap();
+        for level in 0..3 {
+            assert!(t.decode_level(level).unwrap().chunks(4).all(|p| p[2].abs_diff(24) < 6 && p[0].abs_diff(128) < 6), "{level}");
+        }
+        std::fs::remove_file(normal).unwrap();
+        std::fs::remove_file(specular).unwrap();
     }
 
     #[test]

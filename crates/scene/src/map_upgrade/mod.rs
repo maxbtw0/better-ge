@@ -13,6 +13,7 @@
 //! Notes on the format: `docs/format/map-fs22.md`.
 
 mod configs;
+mod fills;
 mod foliage;
 mod ground;
 mod look;

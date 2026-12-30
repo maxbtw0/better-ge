@@ -75,5 +75,27 @@ for m in re.findall(r"<Material [^>]*/>|<Material [^>]*[^/]>.*?</Material>", tex
         elif variation != "simple" and 'withSSRData="true"' not in m:
             bad.append(f"material {name}: water without SSR")
 
+# Goods that lie on the ground: four textures each, in the formats of the base game.
+def named(config, tag):
+    m = re.search(rf'<{tag} filename="([^"]*)"', config)
+    return read(os.path.join(mod, m[1])) if m and not m[1].startswith("$") else ""
+
+
+fills = {n: s for n, s in re.findall(r'<fillType name="([^"]+)"(.*?)</fillType>', named(config, "fillTypes"), re.S)}
+tipped = re.findall(r'<densityMapHeightType fillTypeName="([^"]+)"', named(config, "densityMapHeightTypes"))
+for name in sorted({n for n in tipped if tipped.count(n) > 1}):
+    bad.append(f"fill type {name}: listed twice as tippable")
+for name in sorted(set(tipped) & set(fills)):
+    tag = (re.search(r"<textures[^>]*>", fills[name], re.S) or [""])[0]
+    for kind in ("diffuse", "normal", "height", "displacement", "distance"):
+        file = (re.search(rf'\b{kind}\s*=\s*"([^"]*)"', tag) or [None, None])[1]
+        want = dds(f"{data}/fillPlanes/" + ("distance/strawDistance_diffuse" if kind == "distance" else f"straw_{kind}") + ".dds")
+        if not file:
+            bad.append(f"fill type {name}: no {kind} texture")
+        else:
+            have = dds(data + file[5:] if file.startswith("$data") else os.path.join(mod, file))
+            if have != want:
+                bad.append(f"fill type {name}: {kind} {file} is {have}, the array needs {want}")
+
 print("\n".join(bad) or "ok")
 sys.exit(bool(bad))

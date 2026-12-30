@@ -267,6 +267,9 @@ impl Config<'_> {
             filter_lists(&mut doc, "fillTypeCategory", None, &own)?;
             filter_lists(&mut doc, "fillTypeSound", Some("fillTypes"), &own)?;
             filter_converters(&mut doc, "fillTypeConverter", &own, &all)?;
+            let tippable = names(&data.join("maps_densityMapHeightTypes.xml"), "densityMapHeightType", "fillTypeName");
+            let base = load(&data.join("maps_fillTypes.xml"))?;
+            super::fills::textures(&self.p.source, &mut doc, &base, &tippable, self.out)?;
             self.data_files(&mut doc)?;
             self.put(&file, &doc)?;
             self.log.push(t!("{} own filling type(s) kept: {}", own.len(), own.iter().cloned().collect::<Vec<_>>().join(", ")));
@@ -469,9 +472,8 @@ fn keep_new(doc: &mut Document, tag: &str, attr: &str, new: &dyn Fn(&str) -> boo
     let mut gone = Vec::new();
     for n in doc.iter_tag(tag) {
         let name = doc.get(n, attr).unwrap_or_default().to_ascii_uppercase();
-        if new(&name) {
-            kept.insert(name);
-        } else {
+        // Lists of mods name some entries twice.
+        if !(new(&name) && kept.insert(name)) {
             gone.push(n);
         }
     }

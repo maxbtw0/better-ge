@@ -155,7 +155,7 @@ fn own_textures(p: &Proposal, m: &mut Merge, kept: &[(NodeId, &str, Option<Strin
     }
     let done = jobs
         .into_par_iter()
-        .map(|(id, (name, reference))| Ok((id, look::matching(&p.source.resolve(&base, &name), &reference)?, name)))
+        .map(|(id, (name, reference))| Ok((id, look::matching(&p.source.resolve(&base, &name), &reference, None)?, name)))
         .collect::<Result<Vec<_>>>()?;
     let mut count = 0;
     for (id, bytes, name) in done {
