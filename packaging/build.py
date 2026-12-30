@@ -129,13 +129,29 @@ def pack(stub, stage, out):
     out.write_bytes(stub.read_bytes() + data + struct.pack("<QQ", len(data), size) + b"BGESETUP")
 
 
+def release_env():
+    """Use stable source paths in compiler-generated strings in the packaged executables."""
+    env = os.environ.copy()
+    flags = env.get("CARGO_ENCODED_RUSTFLAGS")
+    flags = list(filter(None, flags.split("\x1f"))) if flags is not None else env.get("RUSTFLAGS", "").split()
+    home = Path.home().resolve()
+    cargo_home = Path(env.get("CARGO_HOME", home / ".cargo")).resolve()
+    sysroot = Path(subprocess.check_output([env.get("RUSTC", "rustc"), "--print", "sysroot"], text=True).strip()).resolve()
+    for source, target in ((home, "/user"), (cargo_home, "/cargo"), (sysroot, "/rust"), (ROOT, "/better-ge")):
+        for spelling in dict.fromkeys((str(source), source.as_posix())):
+            flags.append(f"--remap-path-prefix={spelling}={target}")
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
+    return env
+
+
 def build_installer():
     # Getrennt bauen, sonst mischt cargo die Features beider Programme.
+    env = release_env()
     for crate in ("app", "setup"):
-        subprocess.run(["cargo", "build", "--release", "-p", crate], cwd=ROOT, check=True)
+        subprocess.run(["cargo", "build", "--release", "-p", crate], cwd=ROOT, env=env, check=True)
     shutil.copy2(ROOT / "target/release/betterGE.exe", DIST / "betterGE.exe")
     out = DIST / "betterGE-Setup.exe"
-    with tempfile.TemporaryDirectory(prefix="betterGE-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="betterGE-", dir=DIST) as tmp:
         stage = Path(tmp)
         stage_program(stage)
         pack(ROOT / "target/release/betterGE-Setup.exe", stage, out)

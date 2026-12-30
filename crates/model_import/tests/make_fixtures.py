@@ -7,8 +7,10 @@ an seiner Spitze, `twin` teilt sich das Mesh mit `child` und ist gespiegelt. `bo
 """
 
 import os
+from unittest.mock import patch
 
 import bpy
+from io_scene_fbx import export_fbx_bin
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -79,6 +81,17 @@ bpy.context.view_layer.update()
 p = lambda n: os.path.join(OUT, n)
 bpy.ops.export_scene.gltf(filepath=p("scene.glb"), export_format="GLB", export_extras=True)
 bpy.ops.export_scene.gltf(filepath=p("scene.gltf"), export_format="GLTF_SEPARATE", export_extras=True)
-bpy.ops.export_scene.fbx(filepath=p("scene.fbx"), use_custom_props=True, path_mode="STRIP")
-bpy.ops.export_scene.fbx(filepath=p("embedded.fbx"), path_mode="COPY", embed_textures=True)
+
+# Blender writes both filename fields even when the export uses relative paths.
+original_video_path = export_fbx_bin._gen_vid_path
+
+
+def relative_video_paths(image, scene_data):
+    _, relative = original_video_path(image, scene_data)
+    return relative, relative
+
+
+with patch.object(export_fbx_bin, "_gen_vid_path", relative_video_paths):
+    bpy.ops.export_scene.fbx(filepath=p("scene.fbx"), use_custom_props=True, path_mode="STRIP")
+    bpy.ops.export_scene.fbx(filepath=p("embedded.fbx"), path_mode="COPY", embed_textures=True)
 bpy.ops.wm.obj_export(filepath=p("scene.obj"), path_mode="STRIP")
