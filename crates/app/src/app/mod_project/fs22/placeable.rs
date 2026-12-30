@@ -20,6 +20,51 @@ pub(super) fn resolve(xml: &Document, map: &MapDocument, reference: &str) -> Res
         .ok_or_else(|| t!("I3D reference cannot be resolved: {reference} ({path})").into())
 }
 
+/// FS22 ignored a node name without entry in the mappings. The scene often has exactly one node of that name.
+fn missing_mappings(xml: &mut Document, scene: &Document) -> Result<()> {
+    let Some(mappings) = xml.find(xml.root(), "i3dMappings") else { return Ok(()) };
+    let known = xml.iter_tag("i3dMapping").filter_map(|n| xml.get_raw(n, "id").map(str::to_owned)).collect::<std::collections::BTreeSet<_>>();
+    let wanted = xml
+        .iter()
+        .flat_map(|n| xml.attrs(n))
+        .filter(|(k, v)| (*k == "node" || k.ends_with("Node")) && v.starts_with(|c: char| c.is_ascii_alphabetic()) && !known.contains(*v))
+        .map(|(_, v)| v.to_owned())
+        .collect::<std::collections::BTreeSet<_>>();
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let map = MapDocument::from_document(scene.clone(), None, PathConfig::default());
+    for name in wanted {
+        let mut nodes = scene.iter().filter(|&n| scene.get_raw(n, "nodeId").is_some() && scene.get_raw(n, "name") == Some(name.as_str()));
+        if let (Some(node), None) = (nodes.next(), nodes.next()) {
+            if let Some(path) = map.index_path(node) {
+                add(xml, mappings, "i3dMapping", &[("id", &name), ("node", &path)])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The pallet shop of FS25 stops with an error at goods without a pallet.
+pub(super) fn pallet_shop(xml: &mut Document, paths: &PathConfig, log: &mut Vec<String>) -> Result<()> {
+    let Some(shop) = xml.find(xml.root(), "palletBuyingStation") else { return Ok(()) };
+    let Ok(text) = std::fs::read_to_string(paths.data_dir.join("maps/maps_fillTypes.xml")) else { return Ok(()) };
+    let goods = Document::parse(text.trim_start_matches('\u{feff}'))?;
+    let bare = goods.iter_tag("fillType").filter(|&n| goods.find(n, "pallet").is_none()).filter_map(|n| goods.get_raw(n, "name")).collect::<std::collections::BTreeSet<_>>();
+    let mut gone = vec![];
+    for n in xml.children(shop).filter(|&n| xml.tag(n) == "fillType").collect::<Vec<_>>() {
+        let name = xml.get_raw(n, "name").unwrap_or_default().to_ascii_uppercase();
+        if bare.contains(name.as_str()) {
+            xml.remove(n)?;
+            gone.push(name);
+        }
+    }
+    if !gone.is_empty() {
+        log.push(t!("Check – pallet shop no longer sells {}, FS25 has no pallets for it", gone.join(", ")));
+    }
+    Ok(())
+}
+
 /// References to assets that FS25 split up or moved.
 pub(super) fn markers(xml: &mut Document, paths: &PathConfig) -> Result<()> {
     // In-world trigger markers. Store images are independent.
@@ -36,6 +81,8 @@ pub(super) fn markers(xml: &mut Document, paths: &PathConfig) -> Result<()> {
             (_, Some("ANIMALS")) => "Animals",
             (_, Some("WRENCH")) => "Wrench",
             (_, Some("WATER")) => "Water",
+            (_, Some("BASKET")) => "Shopping",
+            (_, Some("QUESTION_MARK")) => "QuestionMark",
             (_, Some("EXCLAMATION_MARK")) => "ExclamationMark",
             (_, id) => return Err(t!("Unknown trigger symbol: {id:?}").into()),
         };
@@ -155,6 +202,19 @@ pub(super) fn prepare(
     let map = MapDocument::from_document(scene.clone(), None, paths.clone());
     // Building shaders still target nodes, whereas vehicle paints use material slots.
     let root = xml.root();
+    missing_mappings(xml, scene)?;
+    if xml.get_raw(root, "type").is_some_and(|t| t.starts_with("pdlc_")) && xml.find(root, "palletBuyingStation").is_some() {
+        xml.set(root, "type", "palletBuyingStation");
+    }
+    // FS25 colors have no alpha value.
+    for n in xml.iter_tag("display").collect::<Vec<_>>() {
+        for key in ["color", "hiddenColor"] {
+            let new = xml.get_raw(n, key).map(|v| v.split_whitespace().collect::<Vec<_>>()).filter(|v| v.len() == 4).map(|v| v[..3].join(" "));
+            if let Some(v) = new {
+                xml.set(n, key, &v);
+            }
+        }
+    }
     if xml
         .get_raw(root, "xsi:noNamespaceSchemaLocation")
         .is_some_and(|p| p.ends_with("/placeable.xsd"))
@@ -330,6 +390,8 @@ pub(super) fn prepare(
                 ("palletTrigger", "node" | "triggerNode") | ("sellingPoint", "sellTriggerNode") => {
                     "VEHICLE_TRIGGER"
                 }
+                ("palletBuyingStation", "triggerNode") => "PLAYER_TRIGGER",
+                ("weighingStation", "triggerNode") => "VEHICLE_TRIGGER",
                 ("loadingTrigger" | "interactionTrigger", "node") => "PLAYER_VEHICLE_TRIGGER",
                 ("sellingPoint", "playerTriggerNode")
                 | ("playerTrigger", "node")
@@ -557,6 +619,39 @@ fn husbandry(
 mod tests {
     use super::super::collisions;
     use super::*;
+
+    #[test]
+    fn pallet_shop_only_sells_goods_with_pallets() -> Result<()> {
+        let dir = crate::references::tests::temp_dir("fs22_pallets");
+        std::fs::create_dir_all(dir.join("maps"))?;
+        std::fs::write(dir.join("maps/maps_fillTypes.xml"), "\u{feff}<map><fillTypes><fillType name=\"SEEDS\"/><fillType name=\"FLOUR\"><pallet filename=\"a.xml\"/></fillType></fillTypes></map>")?;
+        let paths = PathConfig { data_dir: dir, ..Default::default() };
+        let mut xml = Document::parse(r#"<placeable><palletBuyingStation><fillType name="SEEDS"/><fillType name="FLOUR"/><fillType name="OWN"/><palletSpawner/></palletBuyingStation></placeable>"#)?;
+        let mut log = vec![];
+        pallet_shop(&mut xml, &paths, &mut log)?;
+        assert_eq!(xml.iter_tag("fillType").filter_map(|n| xml.get_raw(n, "name")).collect::<Vec<_>>(), ["FLOUR", "OWN"]);
+        assert_eq!((log.len(), xml.iter_tag("palletSpawner").count()), (1, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn second_game_test_messages_of_buildings() -> Result<()> {
+        let paths = PathConfig::default();
+        let scene = Document::parse(r#"<i3D><Scene><TransformGroup nodeId="1" name="root"><Shape nodeId="2" name="infoTrigger"/><Shape nodeId="3" name="two"/><Shape nodeId="4" name="two"/></TransformGroup></Scene></i3D>"#)?;
+        let mut shop = Document::parse(
+            r#"<placeable type="pdlc_forestryPack.newSawmill"><palletBuyingStation triggerNode="infoTrigger"/><weighingStation><display node="two" color="0.6 0 0 1" hiddenColor="0.1 0.1 0.1"/></weighingStation><i3dMappings/></placeable>"#,
+        )?;
+        let meta = Document::parse("<modDesc/>")?;
+        assert!(super::super::validate_building(&shop, &meta).is_ok());
+        let roles = prepare(&mut shop, &scene, &paths, false)?;
+        assert_eq!(roles.values().copied().collect::<Vec<_>>(), ["PLAYER_TRIGGER"]);
+        let text = shop.write();
+        assert!(text.contains(r#"type="palletBuyingStation""#) && text.contains(r#"color="0.6 0 0" hiddenColor="0.1 0.1 0.1""#), "{text}");
+        assert!(text.contains(r#"<i3dMapping id="infoTrigger" node="0>0"/>"#) && !text.contains(r#"id="two""#), "{text}");
+        let meta = Document::parse(r#"<modDesc><placeableTypes><type name="mapCow" parent="cowHusbandry"><specialization name="incomePerHour"/><specialization name="windTurbine"/></type></placeableTypes></modDesc>"#)?;
+        assert!(super::super::validate_building(&Document::parse(r#"<placeable type="mapCow"><husbandry/></placeable>"#)?, &meta).is_ok());
+        Ok(())
+    }
 
     #[test]
     fn roles_from_xml_disambiguate_masks() -> Result<()> {

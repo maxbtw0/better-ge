@@ -270,7 +270,7 @@ GE erzeugt alle drei beim Speichern [GE, T3]. Nach Änderung nur von densityMap_
 (97 von 2048 4k-Blöcken), `nmap` und `occluders` identisch → lod.type hängt am Detail-/Bodenlayer, nmap an der Heightmap [H].
 Für unseren Editor: `lod.type` und `nmap` dürfen fehlen, das Spiel meldet dazu nichts. Ohne `occluders` meldet es
 „Missing terrain occluder cache“ und steht nach „Virtual Texture initialized“ still: Ellerbach 166 s, Maps mit der Datei 0,3 s
-[Spiel-Log, 30.12.2026]. Dass die Datei der Grund ist: [H], Gegenprobe im Spiel steht aus.
+[Spiel-Log, 30.12.2026]. Gegenprobe [V]: Ellerbach mit der Datei aus dem Konverter braucht an der Stelle 0,3 s.
 
 ### `*.terrain.occluders.cache` [V: 25 Dateien vollständig gelesen, mapUS byte-genau geschrieben]
 

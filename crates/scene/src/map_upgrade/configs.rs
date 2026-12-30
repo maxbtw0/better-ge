@@ -543,6 +543,21 @@ fn listed(gone: &BTreeMap<String, usize>) -> String {
     gone.iter().map(|(name, n)| if *n > 1 { format!("{name} ({n}×)") } else { name.clone() }).collect::<Vec<_>>().join(", ")
 }
 
+/// FS22 named buildings of the map with `mapBoundId`, several could share one. FS25 needs a different `uniqueId` for each.
+fn unique_ids(doc: &mut Document, tag: &str) {
+    let nodes = doc.iter_tag(tag).collect::<Vec<_>>();
+    let mut used = nodes.iter().filter_map(|&n| doc.get(n, "uniqueId").map(|v| v.into_owned())).collect::<BTreeSet<_>>();
+    for n in nodes {
+        let Some(old) = doc.get(n, "mapBoundId").map(|v| v.into_owned()) else { continue };
+        doc.remove_attr(n, "mapBoundId");
+        if doc.get_raw(n, "uniqueId").is_none() && !old.trim().is_empty() {
+            let id = std::iter::once(old.clone()).chain((2..).map(|i| format!("{old}_{i}"))).find(|id| !used.contains(id)).unwrap_or(old);
+            doc.set(n, "uniqueId", &id);
+            used.insert(id);
+        }
+    }
+}
+
 /// Vehicles and buildings of a new savegame, named in the modDesc.
 fn placed_objects(p: &Proposal, out: &mut Output, log: &mut Vec<String>) -> Result<()> {
     let Ok(desc) = load(&p.source.root.join("modDesc.xml")) else { return Ok(()) };
@@ -558,6 +573,7 @@ fn placed_objects(p: &Proposal, out: &mut Output, log: &mut Vec<String>) -> Resu
             let mut doc = load(&file)?;
             let before = doc.write();
             let gone = remove_missing(&p.source, &mut doc, tag, "filename")?;
+            unique_ids(&mut doc, tag);
             for n in doc.iter_tag(tag).collect::<Vec<_>>() {
                 let state = match doc.get_raw(n, "propertyState") {
                     Some("1") => "OWNED",
@@ -576,4 +592,18 @@ fn placed_objects(p: &Proposal, out: &mut Output, log: &mut Vec<String>) -> Resu
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_building_gets_its_own_id() {
+        let mut doc = Document::parse(r#"<placeables><placeable mapBoundId="barn"/><placeable mapBoundId="barn"/><placeable uniqueId="mill" mapBoundId="x"/><placeable mapBoundId="mill"/><placeable/></placeables>"#).unwrap();
+        unique_ids(&mut doc, "placeable");
+        let ids = doc.iter_tag("placeable").map(|n| doc.get_raw(n, "uniqueId")).collect::<Vec<_>>();
+        assert_eq!(ids, [Some("barn"), Some("barn_2"), Some("mill"), Some("mill_2"), None]);
+        assert!(!doc.write().contains("mapBoundId"));
+    }
 }

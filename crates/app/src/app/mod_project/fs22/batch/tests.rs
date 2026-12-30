@@ -2472,7 +2472,7 @@ fn support_feet_upper_links_and_sounds() -> Result<()> {
         r#"<soundTemplates><template name="treeCut" file="$data/sounds/tools/cut.wav" innerRadius="1.0"><volume indoor="0.4" outdoor="3.5"/><sourceRandomization file="$data/sounds/tools/gone.wav"/></template></soundTemplates>"#,
     )?;
     let mut xml = parse(r#"<vehicle><sound template="treeCut" linkNode="saw"/></vehicle>"#);
-    vehicle_xml::renamed_sounds(&mut xml, &data, &old, &mut vec![]);
+    vehicle_xml::renamed_sounds(&mut xml, &data, &old, &mut BTreeMap::new(), &mut vec![]);
     let n = xml.iter_tag("sound").next().unwrap();
     assert_eq!(xml.get_raw(n, "template"), None);
     assert_eq!(xml.get_raw(n, "file"), Some("$data/sounds/tools/cut.wav"));

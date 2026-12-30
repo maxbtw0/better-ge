@@ -102,6 +102,20 @@ der Blätter, sonst meldet das Spiel „Missing texture 'mMaskMap'“. Der Konve
 `<map>.i3d.terrain.occluders.cache` wird aus dem neuen Höhenmodell berechnet, Aufbau in [terrain.md](terrain.md). Dazu
 steht `occNumLODs="0"` im Gelände.
 
+## Felder und Grundstücke (verifiziert am Spiel-Log)
+
+Das Spiel zählt für jedes Feld die Texel der Ebene `farmlands`, deren **Mitte** im Feld liegt. Gehört eines davon zu einem
+zweiten Grundstück, meldet es „touches farmland“ und trägt das Feld nicht ein, danach folgt „Missing area for
+FieldUpdateTask“. Diese Zählung trifft 19 von 20 Meldungen genau, die letzte bis auf ein Texel. Der Konverter gibt alle
+Texel, die ein Feld berührt, dem Grundstück unter seiner Mitte, zwischen zwei Feldern dem näheren.
+
+## Startliste der Gebäude (aus den Skripten des Spiels, Spieltest steht aus)
+
+- `mapBoundId` → `uniqueId`, doppelte Namen bekommen eine Nummer.
+- Gebäude aus der Liste gelten als gespeichert. Den Zaun eines Stalls baut das Spiel dann nicht selbst, ohne Zaun fehlt die
+  Lauffläche („Navigation mesh node not defined“). Die Liste nennt deshalb jedes Stück unter `husbandryFence/fence/segment`
+  mit `start`, `end` in Weltkoordinaten und `id`, wie in mapUS.
+
 ## Szene
 
 - **Trigger-Symbole:** FS22-Maps enthalten sie als blaues Mesh mit `markerIcons_diffuse`. FS25 bindet je Symbol

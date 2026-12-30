@@ -40,7 +40,7 @@ const SPECIALIZATIONS: &[&str] = &[
     "farmhouse", "greenhouse", "husbandry", "husbandryAnimals", "husbandryFence", "husbandryFood",
     "husbandryLiquidManure", "husbandryMeadow", "husbandryMilk", "husbandryPallets", "husbandryStraw",
     "husbandryWater", "incomePerHour", "infoTrigger", "manureHeap", "objectStorage", "productionPoint",
-    "sellingStation", "silo", "solarPanels", "wardrobe", "workshop",
+    "sellingStation", "silo", "solarPanels", "wardrobe", "windTurbine", "workshop",
 ];
 
 /// A mod type that only combines built-in specializations of a barn or a plain building.
@@ -114,7 +114,7 @@ fn validate_building(xml: &Document, meta: &Document) -> Result<()> {
         });
     let composed = xml.find(r, "husbandry").is_some() && composed_husbandry(meta, kind);
     let supported = match kind {
-        "objectStorage" | "siloExtension" | "sellingStation" => xml.find(r, kind).is_some(),
+        "objectStorage" | "siloExtension" | "sellingStation" | "weighingStation" => xml.find(r, kind).is_some(),
         "greenhouse" => xml.find(r, kind).is_some() && xml.find(r, "productionPoint").is_some(),
         "silo" | "bunkerSilo" | "farmhouse" | "manureHeap" | "buyingStation" => {
             inherited || xml.find(r, kind).is_some()
@@ -124,6 +124,8 @@ fn validate_building(xml: &Document, meta: &Document) -> Result<()> {
         "productionPoint" => xml.iter_tag("woodTrigger").next().is_some(),
         "cowHusbandry" | "pigHusbandry" | "horseHusbandry" | "sheepHusbandry"
         | "chickenHusbandry" => xml.find(r, "husbandry").is_some(),
+        // The building came with a DLC of FS22 and is part of FS25.
+        _ if kind.starts_with("pdlc_") && xml.find(r, "palletBuyingStation").is_some() => true,
         _ => silo_house || composed || (production && has("productionPoint")) || (has("silo") && has("husbandry")),
     };
     if xml.tag(r) != "placeable"

@@ -129,5 +129,42 @@ for path in i3ds:
     if re.search(r'<Attribute [^>]*value="[^"]*\\[^"]*\.xml"', text):
         bad.append(f"{rel}: backslash in a path")
 
+# Messages of the second in-game test.
+from pathlib import Path
+
+placed = attr(re.search(r"<map\s[^>]*>", desc)[0], "defaultPlaceablesXMLFilename")
+placed = re.sub(r"<!--.*?-->", "", read(os.path.join(mod, placed)), flags=re.S) if placed and not placed.startswith("$") else ""
+if "mapBoundId" in placed:
+    bad.append(f"start list: {placed.count('mapBoundId')} times mapBoundId")
+ids = re.findall(r'uniqueId="([^"]*)"', placed)
+if len(ids) != len(set(ids)):
+    bad.append("start list: uniqueId used twice")
+for m in re.finditer(r'<placeable ([^>]*?)(/>|>(.*?)</placeable>)', placed, re.S):
+    name = attr(m[1], "filename") or ""
+    file = Path(mod, name.replace("$mapdir$/", ""))
+    if not name.startswith("$mapdir$/") or not file.is_file():
+        continue
+    x = re.sub(r"<!--.*?-->", "", read(file), flags=re.S)
+    if "<section " in x and "<husbandryFence>" not in (m[3] or ""):
+        bad.append(f"start list: {name} without its fence")
+    if "<husbandry" in x and "<food" in x and "<unloadTrigger" not in x[x.index("<food"):]:
+        bad.append(f"{name}: food without unload trigger")
+    if 'type="pdlc_' in x:
+        bad.append(f"{name}: type of a DLC")
+    if re.search(r'<display [^>]*olor="[^" ]+ [^" ]+ [^" ]+ [^" ]+"', x):
+        bad.append(f"{name}: color with four values")
+bare = {n for n, x in re.findall(r'<fillType name="(\w+)"(.*?)</fillType>', read(data + "/maps/maps_fillTypes.xml"), re.S) if "<pallet " not in x}
+for file in Path(mod).rglob("*.xml"):
+    shop = re.search(r"<palletBuyingStation .*?</palletBuyingStation>", read(file), re.S)
+    if shop and bare & set(re.findall(r'<fillType name="(\w+)"', shop[0])):
+        bad.append(f"{file.relative_to(mod)}: pallet shop sells goods without pallets, the game stops with a Lua error")
+for file in Path(mod).rglob("*.xml"):
+    if not re.search(r"<(placeable|vehicle)\b", read(file)) or "foliage" in file.parts:
+        continue
+    for name in sorted(set(re.findall(r'="\$data/([^"]*\.(?:i3d|xml|wav|ogg))"', re.sub(r"<!--.*?-->", "", read(file), flags=re.S)))):
+        p = Path(data, name)
+        if not p.is_file() and not p.with_suffix(".ogg").is_file():
+            bad.append(f"{file.relative_to(mod)}: $data/{name} is missing in FS25")
+
 print("\n".join(bad) or "ok")
 sys.exit(bool(bad))

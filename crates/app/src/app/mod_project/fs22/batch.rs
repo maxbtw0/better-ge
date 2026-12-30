@@ -495,7 +495,7 @@ impl Plan {
         {
             let config = read(&root.join(&entry.path))?;
             for n in config.iter_tag("dynamicallyLoadedPart") {
-                if let Some(name) = config.get_raw(n, "filename").filter(|s| s.starts_with("$data/maps/textures/shared/props/")) {
+                if let Some(name) = config.get_raw(n, "filename").filter(|s| s.starts_with("$data/maps/textures/shared/props/") || s.starts_with("$data/placeables/")) {
                     props.entry(name.to_owned()).or_default().insert(config.get_raw(n, "node").unwrap_or("").to_owned());
                 }
                 if let Some(name) = config
@@ -774,10 +774,11 @@ impl Plan {
                             shared.apply(&mut config);
                             placeable::markers(&mut config, paths)?;
                             placeable::simplify_fences(&mut config, &mut log)?;
+                            placeable::pallet_shop(&mut config, paths, &mut log)?;
                             resolver.apply(&mut config,&mut log)?;
                             dependencies::building(&mut config,&meta,&mut l10n,old)?;
                             l10n.shop_name(&mut config, &paths.data_dir, &mut log);
-                            vehicle_xml::renamed_sounds(&mut config,&paths.data_dir,old,&mut log);
+                            vehicle_xml::renamed_sounds(&mut config,&paths.data_dir,old,&mut extras,&mut log);
                             let nav = external_navigation(&config, root, paths)?;
                             if let Some(n) = &nav {
                                 remaining.remove(n);
@@ -863,8 +864,8 @@ impl Plan {
                     let folder = folder.to_string_lossy().replace('\\', "/");
                     for n in xml.iter_tag("File").collect::<Vec<_>>() {
                         let name = xml.get(n, "filename").map(|v| v.replace('\\', "/"));
-                        if let Some(name) = name.filter(|v| !v.starts_with('$') && super::is_plain_path(v)) {
-                            xml.set(n, "filename", &format!("$data/{folder}/{name}"));
+                        if let Some(name) = name.filter(|v| !v.starts_with('$')).and_then(|v| below(&folder, &v)) {
+                            xml.set(n, "filename", &format!("$data/{name}"));
                         }
                     }
                 }
@@ -1125,7 +1126,7 @@ impl Plan {
             }
         }
         for (path, bytes) in resolver.copies {
-            if extras.contains_key(&path) && path.starts_with("extraTextures") {
+            if extras.contains_key(&path) && (path.starts_with("extraTextures") || path.starts_with("extraSounds")) {
                 continue;
             }
             if changes.insert(path.clone(), bytes).is_some() || extras.contains_key(&path) {
@@ -1138,6 +1139,7 @@ impl Plan {
             log.extend(decisions);
         }
         map_scene::start_lists(&mut meta, root, &mut changes, &mut log)?;
+        map_scene::barn_fences(&meta, root, paths, &mut changes, &mut log)?;
         cleanup::meadow_types(&mut meta, &known, &pastures)?;
         l10n.finish(&mut meta, &mut changes, &mut log)?;
         changes.insert(
@@ -1223,6 +1225,28 @@ impl Plan {
         }
         Ok(report)
     }
+}
+
+#[test]
+fn paths_of_shared_models() {
+    let folder = "placeables/lizard/productionPoints/bakeryEU";
+    assert_eq!(below(folder, "../../../../maps/a.png").as_deref(), Some("maps/a.png"));
+    assert_eq!(below(folder, "a.png").unwrap(), format!("{folder}/a.png"));
+    assert_eq!(below("a", "../../b.png"), None);
+}
+
+/// `name` as seen from `folder`, `None` if it leaves the data folder.
+fn below(folder: &str, name: &str) -> Option<String> {
+    let mut parts = folder.split('/').filter(|p| !p.is_empty()).collect::<Vec<_>>();
+    for part in name.split('/') {
+        match part {
+            "." | "" => {}
+            ".." => drop(parts.pop()?),
+            p => parts.push(p),
+        }
+    }
+    let path = parts.join("/");
+    super::is_plain_path(&path).then_some(path)
 }
 
 fn copy(src: &Path, target: &Path) -> std::io::Result<()> {

@@ -1,6 +1,7 @@
 //! Parts of a map scene that no configuration describes: trigger symbols and water.
 use super::*;
 use i3dxml::NodeId;
+use scene::{glam::Vec3, MapDocument};
 
 const ICONS: &str = "shared/assets/marker";
 const WATER_NORMAL: &str = "$data/maps/textures/shared/water_normal.png";
@@ -233,6 +234,69 @@ pub(super) fn start_lists(meta: &mut Document, root: &Path, changes: &mut BTreeM
     Ok(())
 }
 
+/// Barns in the start list count as saved buildings, for which the game does not build the fence of the model. Without
+/// fence there is no walking area and no animals, so the list names every piece like in the maps of FS25.
+pub(super) fn barn_fences(meta: &Document, root: &Path, paths: &PathConfig, changes: &mut BTreeMap<PathBuf, Vec<u8>>, log: &mut Vec<String>) -> Result<()> {
+    let load = |changes: &BTreeMap<PathBuf, Vec<u8>>, rel: &Path| -> Option<Document> {
+        let bytes = changes.get(rel).cloned().or_else(|| fs::read(root.join(rel)).ok())?;
+        Document::parse(std::str::from_utf8(&bytes).ok()?.trim_start_matches('\u{feff}')).ok()
+    };
+    let lists = meta.iter_tag("map").filter_map(|n| meta.get(n, "defaultPlaceablesXMLFilename")).filter(|f| !f.starts_with('$')).map(|f| PathBuf::from(f.replace('\\', "/"))).collect::<BTreeSet<_>>();
+    for file in lists {
+        let key = changes.keys().find(|k| k.to_string_lossy().replace('\\', "/").eq_ignore_ascii_case(&file.to_string_lossy())).cloned().unwrap_or(file);
+        let Some(mut list) = load(changes, &key) else { continue };
+        let mut count = 0;
+        for place in list.iter_tag("placeable").collect::<Vec<_>>() {
+            if list.find(place, "husbandryFence").is_some() {
+                continue;
+            }
+            let Some(name) = list.get(place, "filename").and_then(|f| f.strip_prefix("$mapdir$/").map(PathBuf::from)) else { continue };
+            // Paths of the changes use the separator of the system.
+            let native = |p: PathBuf| p.components().collect::<PathBuf>();
+            let Some(config) = load(changes, &native(name)) else { continue };
+            let sections = config.iter_tag("section").filter(|&s| config.parent(s).is_some_and(|p| config.tag(p) == "sections")).collect::<Vec<_>>();
+            let scene = config.find(config.root(), "base").and_then(|b| config.find(b, "filename")).and_then(|n| config.element_text(n));
+            let Some(scene) = scene.filter(|s| !sections.is_empty() && !s.starts_with('$')).and_then(|s| load(changes, &native(PathBuf::from(s.trim())))) else { continue };
+            let view = MapDocument::from_document(scene, None, paths.clone());
+            let vector = |key: &str| {
+                let v = list.get_raw(place, key).unwrap_or("0 0 0").split_whitespace().filter_map(|v| v.parse::<f32>().ok()).collect::<Vec<_>>();
+                (v.len() == 3).then(|| Vec3::new(v[0], v[1], v[2]))
+            };
+            let (Some(translation), Some(rotation_deg)) = (vector("position"), vector("rotation")) else { continue };
+            let at = scene::Transform { translation, rotation_deg, scale: Vec3::ONE }.matrix();
+            let mut pieces = vec![];
+            for &s in &sections {
+                let posts = config
+                    .children(s)
+                    .filter_map(|n| config.get(n, "node"))
+                    .map(|v| super::super::placeable::resolve(&config, &view, &v).ok().and_then(|n| view.world_matrix(n)).map(|m| at.transform_point3(m.w_axis.truncate())))
+                    .collect::<Option<Vec<_>>>()
+                    .unwrap_or_default();
+                let id = config.get_raw(s, "segmentId").unwrap_or("SEGMENT").to_owned();
+                pieces.extend(posts.windows(2).map(|p| (p[0], p[1], id.clone())));
+            }
+            if pieces.is_empty() {
+                continue;
+            }
+            let outer = list.create_element("husbandryFence");
+            let fence = list.create_element("fence");
+            for (a, b, id) in pieces {
+                let text = |p: Vec3| format!("{:.3} {:.3} {:.3}", p.x, p.y, p.z);
+                let piece = list.create_element_with("segment", &[("start", &text(a)), ("end", &text(b)), ("id", &id)]);
+                list.append_child(fence, piece)?;
+            }
+            list.append_child(outer, fence)?;
+            list.append_child(place, outer)?;
+            count += 1;
+        }
+        if count > 0 {
+            changes.insert(key, list.to_bytes()?);
+            log.push(t!("Fences of {count} barn(s) entered in the start list, FS25 builds the walking area of the animals from them"));
+        }
+    }
+    Ok(())
+}
+
 /// `SEASONAL` tints one picture in FS22. FS25 expects a picture with four seasons and a mask with the outline of the
 /// leaves, without which the plants lose their shape. They keep their look without the variation.
 pub(super) fn foliage(xml: &mut Document, log: &mut Vec<String>) {
@@ -279,6 +343,28 @@ pub(super) fn separators(xml: &mut Document) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without the pieces the game reports "Navigation mesh node not defined".
+    #[test]
+    fn start_list_names_the_fence_of_a_barn() -> Result<()> {
+        let meta = Document::parse(r#"<modDesc><maps><map defaultPlaceablesXMLFilename="maps/placeables.xml"/></maps></modDesc>"#)?;
+        let list = r#"<placeables><placeable filename="$mapdir$/barn.xml" position="100 5 200" rotation="0 90 0"/><placeable filename="$mapdir$/shed.xml"/></placeables>"#;
+        let barn = r#"<placeable><base><filename>barn.i3d</filename></base><husbandry><fence><sections><section segmentId="SEGMENT"><node node="0>0"/><node node="0>1"/><node node="0>2"/></section></sections></fence></husbandry></placeable>"#;
+        let scene = r#"<i3D><Scene><TransformGroup nodeId="1"><TransformGroup nodeId="2"/><TransformGroup nodeId="3" translation="10 0 0"/><TransformGroup nodeId="4" translation="10 0 4"/></TransformGroup></Scene></i3D>"#;
+        let mut changes = [("maps/placeables.xml", list), ("barn.xml", barn), ("barn.i3d", scene), ("shed.xml", "<placeable/>")]
+            .map(|(k, v)| (k.split('/').collect::<PathBuf>(), v.as_bytes().to_vec()))
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        let mut log = vec![];
+        for _ in 0..2 {
+            barn_fences(&meta, Path::new("none"), &PathConfig::default(), &mut changes, &mut log)?;
+        }
+        let out = Document::parse(std::str::from_utf8(&changes[&["maps", "placeables.xml"].iter().collect::<PathBuf>()])?)?;
+        let pieces = out.iter_tag("segment").map(|n| [out.get_raw(n, "start").unwrap(), out.get_raw(n, "end").unwrap()]).collect::<Vec<_>>();
+        assert_eq!(pieces, [["100.000 5.000 200.000", "100.000 5.000 190.000"], ["100.000 5.000 190.000", "104.000 5.000 190.000"]]);
+        assert_eq!((log.len(), out.iter_tag("husbandryFence").count()), (1, 1));
+        Ok(())
+    }
 
     #[test]
     fn plants_without_a_mask_leave_the_seasonal_shader() -> Result<()> {

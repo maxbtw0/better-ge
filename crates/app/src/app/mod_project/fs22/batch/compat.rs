@@ -257,6 +257,8 @@ impl Shared {
             ("extraShared", tail)
         } else if rel.starts_with("maps/textures/shared/props/") {
             ("extraMaps", &rel["maps/".len()..])
+        } else if let Some(tail) = rel.strip_prefix("placeables/") {
+            ("extraPlaceables", tail)
         } else {
             return Ok(None);
         };
@@ -283,9 +285,9 @@ impl Shared {
         props: BTreeMap<String, BTreeSet<String>>,
     ) -> Result<()> {
         for (name, nodes) in props {
-            let Some(rel) = name.strip_prefix("$data/maps/textures/shared/props/") else {continue};
-            if !rel.ends_with(".i3d") || rel.contains(['/', '\\', ':']) {continue}
-            let source = &name["$data/".len()..];
+            let Some(source) = name.strip_prefix("$data/").filter(|s| s.ends_with(".i3d")) else {continue};
+            if source.strip_prefix("maps/textures/shared/props/").is_some_and(|rel| rel.contains(['/', '\\', ':'])) {continue}
+            if super::super::verified::asset(source).is_some_and(|p| data.join(p).is_file()) {continue}
             if data.join(source).is_file() || nodes.contains("") {continue}
             let paths = nodes.iter().map(String::as_str).collect::<Vec<_>>();
             if let Some(dest) = self.include(root, old, source, &paths)? {

@@ -1,12 +1,14 @@
 //! Heights, info layers and the settings of the terrain node.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use glam::Vec2;
 use i3dxml::{Document, NodeId};
 use terrain::{png_io, upgrade, Grid, Grle};
 
 use super::{invalid, number, Merge, Output, Proposal, Result};
-use crate::fields::convert::ConvertOptions;
+use crate::fields::{convert::ConvertOptions, geom};
 use crate::MapDocument;
 
 /// Size of the base-game maps (m).
@@ -208,6 +210,78 @@ fn world_folder(p: &Proposal, m: &Merge, world: &World) -> String {
     }
 }
 
+/// FS25 refuses a field that touches a second farmland, even with a single texel: no contracts and no first crop.
+/// The farmland under its middle gets the texels at its edge.
+fn field_farmlands(p: &Proposal, doc: &Document, shapes: &[Vec<Vec2>], size: f32, out: &mut Output) -> Result<()> {
+    let id = doc.iter_tag("InfoLayer").find(|&n| doc.get_raw(n, "name") == Some("farmlands")).and_then(|n| number::<u32>(doc, n, "fileId"));
+    let Some(file) = id.and_then(|id| super::file_names(doc).remove(&id)) else { return Ok(()) };
+    let path = p.source.resolve(&p.source.base(), &file).with_extension("grle");
+    let bytes = match p.source.relative(&path).and_then(|r| out.files.get(&r)) {
+        Some(b) => b.clone(),
+        None => match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(_) => return Ok(()),
+        },
+    };
+    let mut layer = Grle::decode(&bytes).map_err(invalid)?;
+    let count = claim(&mut layer, shapes, size);
+    if count > 0 {
+        out.put(&p.source, &path, layer.encode().map_err(invalid)?)?;
+        out.log.push(t!("Farmland borders moved around {count} field(s) that reached into the neighbouring land"));
+    }
+    Ok(())
+}
+
+/// Returns the number of fields that needed a change.
+fn claim(layer: &mut Grle, shapes: &[Vec<Vec2>], size: f32) -> usize {
+    let (w, h) = (layer.header.width, layer.header.height);
+    let step = size / w as f32;
+    let middle = |x: usize, y: usize| Vec2::new((x as f32 + 0.5) * step - size * 0.5, (y as f32 + 0.5) * step - size * 0.5);
+    let texel = |v: f32, n: usize| (((v + size * 0.5) / step).floor().max(0.0) as usize).min(n - 1);
+    let mut inner = std::collections::HashSet::new();
+    // Between two fields the closer one gets the texel.
+    let mut nearest = HashMap::<(usize, usize), (f32, usize)>::new();
+    let mut plans = vec![];
+    for shape in shapes {
+        let (Some((min, max)), Some(c)) = (geom::bounds(shape), geom::polylabel(shape, 1.0)) else { continue };
+        let land = layer.get(texel(c.x, w), texel(c.y, h));
+        let mut own = vec![];
+        for y in texel(min.y - step, h)..=texel(max.y + step, h) {
+            for x in texel(min.x - step, w)..=texel(max.x + step, w) {
+                let q = middle(x, y);
+                if geom::contains(shape, q) {
+                    inner.insert((x, y));
+                    own.push((x, y));
+                // Half the diagonal: every texel the outline crosses.
+                } else {
+                    let d = geom::edge_distance(shape, q);
+                    if d <= step * 0.75 && nearest.get(&(x, y)).is_none_or(|n| d < n.0) {
+                        nearest.insert((x, y), (d, plans.len()));
+                    }
+                }
+            }
+        }
+        plans.push((land, own));
+    }
+    for (texel, (_, i)) in nearest {
+        if !inner.contains(&texel) {
+            plans[i].1.push(texel);
+        }
+    }
+    let mut count = 0;
+    for (land, own) in plans {
+        let mut changed = false;
+        for (x, y) in own {
+            if layer.get(x, y) != land {
+                layer.set(x, y, land);
+                changed = true;
+            }
+        }
+        count += changed as usize;
+    }
+    count
+}
+
 /// Fields drawn with corner nodes become polygons.
 pub(super) fn fields(p: &Proposal, doc: &mut Document, world: &World, out: &mut Output) -> Result<()> {
     let path = p.source.root.join(&p.source.scene);
@@ -225,7 +299,9 @@ pub(super) fn fields(p: &Proposal, doc: &mut Document, world: &World, out: &mut 
             }
         })
     };
+    let shapes = map.field_set().fields.iter().map(|f| f.points.iter().map(|p| Vec2::new(p.world.x, p.world.z)).collect::<Vec<_>>()).filter(|s| s.len() > 2).collect::<Vec<_>>();
     *doc = map.document().clone();
+    field_farmlands(p, doc, &shapes, world.size(), out)?;
     // The attributes of the deleted fields would stay behind.
     let ids = doc.iter().filter(|&n| doc.tag(n) != "UserAttribute").filter_map(|n| doc.get_raw(n, "nodeId")).collect::<std::collections::HashSet<_>>();
     let orphans = doc.iter_tag("UserAttribute").filter(|&n| doc.get_raw(n, "nodeId").is_none_or(|id| !ids.contains(id))).collect::<Vec<_>>();
@@ -236,4 +312,29 @@ pub(super) fn fields(p: &Proposal, doc: &mut Document, world: &World, out: &mut 
 /// `Path` with slashes, as the game writes it.
 pub(super) fn slashes(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fields_stay_on_one_farmland() {
+        // 16 m, 1 m per texel, border of the farmlands at x = 0.
+        let mut layer = Grle::new(16, 16);
+        for y in 0..16 {
+            for x in 0..16 {
+                layer.set(x, y, 1 + (x >= 8) as u8);
+            }
+        }
+        let rect = |a: f32, b: f32, c: f32, d: f32| vec![Vec2::new(a, b), Vec2::new(c, b), Vec2::new(c, d), Vec2::new(a, d)];
+        // The first reaches 1.2 m into the neighbor, whose own field starts right behind.
+        let fields = [rect(-6.0, -4.0, 1.2, 4.0), rect(2.0, -4.0, 6.0, 4.0)];
+        assert_eq!(claim(&mut layer, &fields, 16.0), 1);
+        for y in 4..12 {
+            assert_eq!([7, 8, 9, 10, 13].map(|x| layer.get(x, y)), [1, 1, 1, 2, 2], "row {y}");
+        }
+        assert_eq!(layer.get(9, 1), 2);
+        assert_eq!(claim(&mut layer, &fields, 16.0), 0);
+    }
 }

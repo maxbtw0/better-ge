@@ -116,8 +116,8 @@ fn sound_templates(data: &Path) -> Templates {
         .clone()
 }
 
-/// Writes a dropped template out in full if FS25 still ships its sound file.
-fn inline_sound(xml: &mut Document, n: NodeId, name: &str, data: &Path, old: &Path) -> bool {
+/// Writes a dropped template out in full. A sound file that only FS22 has comes along.
+fn inline_sound(xml: &mut Document, n: NodeId, name: &str, data: &Path, old: &Path, extras: &mut BTreeMap<PathBuf, PathBuf>) -> bool {
     let list = std::fs::read_to_string(old.join("sounds/soundTemplates.xml"))
         .ok()
         .and_then(|s| Document::parse(s.trim_start_matches('\u{feff}')).ok());
@@ -131,9 +131,15 @@ fn inline_sound(xml: &mut Document, n: NodeId, name: &str, data: &Path, old: &Pa
         })
     };
     let template = list.iter_tag("template").find(|&t| list.get_raw(t, "name") == Some(name));
-    let Some(template) = template.filter(|&t| exists(t)) else {
-        return false;
-    };
+    let Some(template) = template else { return false };
+    let mut own = None;
+    if !exists(template) {
+        let rel = list.get(template, "file").and_then(|f| f.strip_prefix("$data/").map(|f| Path::new(f).with_extension("ogg")));
+        let Some(rel) = rel.filter(|r| super::is_plain_path(&r.to_string_lossy().replace('\\', "/")) && old.join(r).is_file()) else { return false };
+        let dest = Path::new("extraSounds").join(&rel);
+        own = Some(dest.to_string_lossy().replace('\\', "/"));
+        extras.insert(dest, old.join(rel));
+    }
     for part in list.children(template) {
         let known = xml.children(n).any(|c| xml.tag(c) == list.tag(part));
         if known || list.tag(part) == "sourceRandomization" && !exists(part) {
@@ -149,13 +155,16 @@ fn inline_sound(xml: &mut Document, n: NodeId, name: &str, data: &Path, old: &Pa
             xml.set(n, key, value);
         }
     }
+    if let Some(file) = own {
+        xml.set(n, "file", &file);
+    }
     xml.remove_attr(n, "template");
     true
 }
 
 /// FS25 spells most FS22 sound templates differently (SLURRY_01 → slurry01).
 /// Only names known to FS22 and unknown to FS25 are touched, in any element.
-pub(super) fn renamed_sounds(xml: &mut Document, data: &Path, old: &Path, log: &mut Vec<String>) {
+pub(super) fn renamed_sounds(xml: &mut Document, data: &Path, old: &Path, extras: &mut BTreeMap<PathBuf, PathBuf>, log: &mut Vec<String>) {
     let (before, after) = (sound_templates(old), sound_templates(data));
     let plain = |s: &str| {
         s.chars()
@@ -195,8 +204,8 @@ pub(super) fn renamed_sounds(xml: &mut Document, data: &Path, old: &Path, log: &
         if let Some(target) = target {
             xml.set(n, "template", &target);
             renamed.insert(name, target);
-        } else if xml.get_raw(n, "file").is_none() && inline_sound(xml, n, &name, data, old) {
-            renamed.insert(name, t!("own sound file from FS25").into());
+        } else if xml.get_raw(n, "file").is_none() && inline_sound(xml, n, &name, data, old, extras) {
+            renamed.insert(name, t!("own sound file").into());
         }
     }
     for (from, to) in renamed {
@@ -348,6 +357,8 @@ pub(super) fn prepare(
             xml.set_text(id, target);
         }
     }
+    trim_numbers(xml);
+    renamed_sounds(xml, &paths.data_dir, old, extras, log);
     // XML paths start at the mod root, including for vehicles in subdirectories.
     let mut fallback = |name: &str| -> Result<Option<String>> {
         let name = name.trim().replace('\\', "/");
@@ -386,8 +397,6 @@ pub(super) fn prepare(
             }
         }
     }
-    trim_numbers(xml);
-    renamed_sounds(xml, &paths.data_dir, old, log);
     repeated_modifiers(xml, &paths.data_dir, log)?;
     unique_save_ids(xml, log);
     late_object_changes(xml, log);
