@@ -22,6 +22,7 @@ i3dxml = { path = "../i3dxml" }
 shapes = { path = "../shapes" }
 terrain = { path = "../terrain" }
 scripting = { path = "../scripting" }
+tempfile = "3"
 bridge = { path = "../bridge" }
 model_import = { path = "../model_import" }
 rfd = "0.15"

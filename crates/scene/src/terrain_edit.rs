@@ -552,20 +552,28 @@ impl MapDocument {
     /// Schreibt die Raster nach Plan. Weight-Maps: Original lesen und nur das geänderte Rechteck aus den gepackten
     /// Weights ersetzen (Texel mit mehr als vier Layern bleiben außerhalb davon exakt).
     pub(crate) fn save_rasters(&mut self, plan: RasterSavePlan) -> Result<Vec<PathBuf>> {
-        let mut written = Vec::new();
-        let io = |p: &Path, e: terrain::Error| SceneError::Invalid(format!("{}: {e}", p.display()));
         for t in plan.heights.iter().chain(plan.weights.iter().map(|w| &w.1)) {
             if let Some(dir) = t.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| SceneError::Io { path: dir.to_path_buf(), source: e })?;
             }
         }
-        if let (Some(t), Some(store)) = (plan.heights, self.rasters.heights.as_mut()) {
+        let mut written = Vec::new();
+        self.encode_rasters(plan, |path, bytes| {
+            crate::document::write_atomic(&path, &bytes)?;
+            written.push(path);
+            Ok(())
+        })?;
+        Ok(written)
+    }
+
+    pub(crate) fn encode_rasters(&self, plan: RasterSavePlan, mut emit: impl FnMut(PathBuf, Vec<u8>) -> Result<()>) -> Result<()> {
+        let io = |p: &Path, e: terrain::Error| SceneError::Invalid(format!("{}: {e}", p.display()));
+        if let (Some(t), Some(store)) = (plan.heights, self.rasters.heights.as_ref()) {
             let mut bytes = Vec::new();
             terrain::png_io::write_heightmap(&mut bytes, &store.grid.read().unwrap()).map_err(|e| io(&t, e))?;
-            crate::document::write_atomic(&t, &bytes)?;
-            written.push(t);
+            emit(t, bytes)?;
         }
-        if let Some(store) = self.rasters.weights.as_mut() {
+        if let Some(store) = self.rasters.weights.as_ref() {
             let p = &store.packed;
             for (layer, target, source) in plan.weights {
                 let rect = store.dirty[layer].expect("im Plan");
@@ -592,11 +600,10 @@ impl MapDocument {
                 }
                 let mut bytes = Vec::new();
                 terrain::png_io::write_weight(&mut bytes, &g).map_err(|e| io(&target, e))?;
-                crate::document::write_atomic(&target, &bytes)?;
-                written.push(target);
+                emit(target, bytes)?;
             }
         }
-        Ok(written)
+        Ok(())
     }
 
     /// Nach vollständig erfolgreichem Speichern (auch der i3d): Raster gelten als sauber. Schlägt vorher etwas fehl,

@@ -1,5 +1,5 @@
-//! Open only the selected XML in memory. An archive is never extracted or executed.
-use std::collections::BTreeSet;
+//! XML-only by default. Python sessions need a real project directory for lazy asset reads.
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -15,6 +15,14 @@ pub struct Project {
     pub scenes: Vec<String>,
     source: Source,
     metadata: Value,
+    scratch: Option<Extracted>,
+}
+
+// Keep the lifetime of the directory tied to its document. The inner folder
+// must have the mod's real name for getModData and $moddir$ references.
+struct Extracted {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
 }
 
 enum Source {
@@ -97,6 +105,35 @@ fn archive(path: &Path) -> Result<ZipArchive<File>> {
     Ok(zip)
 }
 
+fn unpack(path: &Path) -> Result<Extracted> {
+    let mut zip = archive(path)?;
+    let dir = tempfile::Builder::new().prefix("betterGE-").tempdir()?;
+    let stem = path.file_stem().ok_or("Missing ZIP filename")?;
+    if !matches!(Path::new(stem).components().next(), Some(std::path::Component::Normal(_))) {
+        return Err("Invalid ZIP filename".into());
+    }
+    let root = dir.path().join(stem);
+    fs::create_dir(&root)?;
+    let mut remaining = 16_u64 << 30;
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i)?;
+        if f.is_dir() {
+            continue;
+        }
+        remaining = remaining.checked_sub(f.size()).ok_or("Archive exceeds 16 GiB")?;
+        let dest = root.join(f.enclosed_name().ok_or("Invalid ZIP path")?);
+        fs::create_dir_all(dest.parent().ok_or("Invalid ZIP entry")?)?;
+        let size = f.size();
+        if std::io::copy(&mut f.by_ref().take(size + 1), &mut File::create_new(dest)?)? != size {
+            return Err("ZIP size mismatch".into());
+        }
+    }
+    Ok(Extracted {
+        _dir: dir,
+        root: root.canonicalize()?,
+    })
+}
+
 impl Project {
     pub fn inspect(root: &Path, input: &str) -> Result<Self> {
         let mut path = within(root, Path::new(input))?;
@@ -131,6 +168,7 @@ impl Project {
                 scenes: vec![name],
                 source: Source::Single,
                 metadata: Value::Null,
+                scratch: None,
             });
         } else {
             return Err("Expected I3D, mod folder, modDesc.xml or mod ZIP".into());
@@ -149,6 +187,7 @@ impl Project {
             scenes,
             source,
             metadata,
+            scratch: None,
         })
     }
 
@@ -156,13 +195,29 @@ impl Project {
         json!({"path":self.path,"mod":self.metadata,"scenes":self.scenes})
     }
 
-    pub fn open(&self, requested: Option<&str>, paths: PathConfig) -> Result<(String, MapDocument)> {
+    pub fn scratch(&self) -> Option<&Path> {
+        self.scratch.as_ref().map(|d| d.root.as_path())
+    }
+
+    pub fn open(
+        &mut self,
+        requested: Option<&str>,
+        mut paths: PathConfig,
+        python: bool,
+        root: &Path,
+    ) -> Result<(String, MapDocument)> {
         let scene = match (requested, self.scenes.as_slice()) {
             (Some(s), _) if self.scenes.iter().any(|name| name == s) => s,
             (None, [s]) => s,
             _ => return Err(format!("Select one scene from inspect_project ({} I3Ds)", self.scenes.len()).into()),
         };
         let (bytes, file) = match &self.source {
+            Source::Archive if python => {
+                let dir = unpack(&self.path)?;
+                let file = within(&dir.root, Path::new(scene))?;
+                self.scratch = Some(dir);
+                (read_xml(File::open(&file)?)?, Some(file))
+            }
             Source::Archive => (read_xml(archive(&self.path)?.by_name(scene)?)?, None),
             Source::Folder(_) => {
                 let file = within(&self.path, Path::new(scene))?;
@@ -174,16 +229,33 @@ impl Project {
         if !doc.tag(doc.root()).eq_ignore_ascii_case("i3d") {
             return Err("Expected an I3D document".into());
         }
-        let map = MapDocument::from_document(doc, file, paths);
+        let mut shapes = None;
+        if python {
+            let base = file.as_deref().and_then(Path::parent).ok_or("Missing project directory")?;
+            // External asset installation copies to this directory; headless exports are explicit.
+            paths.protected_dirs.push(base.join(scene::asset_catalog::INSTALL_DIR));
+            let link = doc.find(doc.root(), "Shapes").and_then(|n| doc.get(n, "externalShapesFile"));
+            if let Some(link) = link.filter(|s| !s.is_empty()) {
+                let source = paths.resolve(base, &link);
+                let allowed = self.scratch().unwrap_or(root).canonicalize()?;
+                let real = source.canonicalize().map_err(|e| format!("{}: {e}", source.display()))?;
+                if !real.starts_with(allowed) && !paths.data_dir.canonicalize().is_ok_and(|d| real.starts_with(d)) {
+                    return Err("Shapes file outside project root or game data".into());
+                }
+                shapes = Some(shapes::ShapesFile::load(real)?);
+            }
+        }
+        let mut map = MapDocument::from_document_with_shapes(doc, file, paths, shapes);
         if map.scene_element().is_none() {
             return Err("I3D has no Scene".into());
+        }
+        if python && map.terrain_node().is_some() {
+            let _ = map.load_heightmap();
         }
         Ok((scene.to_string(), map))
     }
 
-    // Only scene XML commands are exposed. Avoid normal editor Save As, which may
-    // also write geometry, terrain, or files referenced by untrusted XML paths.
-    pub fn export(&self, root: &Path, scene: &str, map: &MapDocument, output: &str) -> Result<Value> {
+    pub fn export(&self, root: &Path, scene: &str, map: &mut MapDocument, output: &str) -> Result<Value> {
         let requested = root.join(output);
         let parent = within(root, requested.parent().ok_or("Missing output folder")?)?;
         let name = requested.file_name().ok_or("Missing output name")?;
@@ -198,34 +270,75 @@ impl Project {
         } else if !extension(&target, "zip") {
             return Err("Mod output must be a new .zip file".into());
         }
-        let xml = map.document().to_bytes()?;
-        i3dxml::Document::from_bytes(&xml)?;
+        if matches!(self.source, Source::Single) {
+            let files = map.export_snapshot(&target, true)?;
+            let mut created = Vec::new();
+            let write = || -> Result<()> {
+                for (path, bytes) in files {
+                    if path.parent() != Some(&parent) || map.path_config().is_protected(&path) {
+                        return Err("Invalid output file".into());
+                    }
+                    if path == target {
+                        i3dxml::Document::from_bytes(&bytes)?;
+                    }
+                    let mut out = File::create_new(&path)?;
+                    created.push(path);
+                    out.write_all(&bytes)?;
+                    out.sync_all()?;
+                }
+                Ok(())
+            };
+            if let Err(e) = write() {
+                for path in created {
+                    let _ = fs::remove_file(path);
+                }
+                return Err(e);
+            }
+            return Ok(json!({"output":target,"scene":scene,"files":created,"bytes":target.metadata()?.len()}));
+        }
+        let base = self.scratch().unwrap_or(&self.path).canonicalize()?;
+        let mut replacements = BTreeMap::new();
+        for (path, bytes) in map.export_snapshot(&base.join(scene), false)? {
+            let rel = scene::paths::lexical(&path)
+                .strip_prefix(&base)?
+                .to_string_lossy()
+                .replace('\\', "/");
+            if rel.contains(':') || rel.split('/').any(|p| p.is_empty() || p.ends_with(['.', ' '])) {
+                return Err("Invalid export entry".into());
+            }
+            if rel == scene {
+                i3dxml::Document::from_bytes(&bytes)?;
+            }
+            if replacements.insert(rel.to_lowercase(), (rel, bytes)).is_some() {
+                return Err("Duplicate export path".into());
+            }
+        }
+        let mut changed: Vec<_> = replacements.values().map(|(name, _)| name.clone()).collect();
+        changed.sort();
         let file = File::create_new(&target)?;
         let write = || -> Result<()> {
             let mut out = BufWriter::new(file);
+            let mut zip = ZipWriter::new(&mut out);
             match &self.source {
-                Source::Single => out.write_all(&xml)?,
+                Source::Single => unreachable!(),
                 Source::Archive => {
                     let mut src = archive(&self.path)?;
                     src.index_for_name(scene).ok_or("Scene no longer in source archive")?;
-                    let mut zip = ZipWriter::new(&mut out);
                     for i in 0..src.len() {
                         let f = src.by_index_raw(i)?;
-                        if f.name() == scene {
-                            zip.start_file(scene, SimpleFileOptions::default())?;
-                            zip.write_all(&xml)?;
+                        if let Some((_, bytes)) = replacements.remove(&f.name().to_lowercase()) {
+                            zip.start_file(f.name(), SimpleFileOptions::default())?;
+                            zip.write_all(&bytes)?;
                         } else {
                             zip.raw_copy_file(f)?;
                         }
                     }
-                    zip.finish()?;
                 }
                 Source::Folder(files) => {
-                    let mut zip = ZipWriter::new(&mut out);
                     for (rel, path) in files {
-                        if rel == scene {
+                        if let Some((_, bytes)) = replacements.remove(&rel.to_lowercase()) {
                             zip.start_file(rel, SimpleFileOptions::default())?;
-                            zip.write_all(&xml)?;
+                            zip.write_all(&bytes)?;
                         } else {
                             let mut input = File::open(within(&self.path, path)?)?;
                             let size = input.metadata()?.len();
@@ -233,9 +346,13 @@ impl Project {
                             std::io::copy(&mut input, &mut zip)?;
                         }
                     }
-                    zip.finish()?;
                 }
             }
+            for (_, (name, bytes)) in replacements {
+                zip.start_file(name, SimpleFileOptions::default())?;
+                zip.write_all(&bytes)?;
+            }
+            zip.finish()?;
             out.flush()?;
             out.get_ref().sync_all()?;
             Ok(())
@@ -244,6 +361,6 @@ impl Project {
             let _ = fs::remove_file(&target);
             return Err(e);
         }
-        Ok(json!({"output":target,"scene":scene,"bytes":target.metadata()?.len()}))
+        Ok(json!({"output":target,"scene":scene,"files":changed,"bytes":target.metadata()?.len()}))
     }
 }

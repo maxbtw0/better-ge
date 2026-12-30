@@ -270,7 +270,8 @@ fn with_widget<R>(window: u64, widget: usize, f: impl FnOnce(&mut Widget) -> PyR
 
 #[pyfunction(name = "_uiWindow")]
 #[pyo3(signature = (title, width=None, height=None))]
-fn ui_window(title: String, width: Option<f32>, height: Option<f32>) -> u64 {
+fn ui_window(title: String, width: Option<f32>, height: Option<f32>) -> PyResult<u64> {
+    crate::sandbox::desktop_only("Script windows")?;
     let remote = crate::sandbox::is_remote();
     let (id, dropped) = state(|s| {
         // Wie im GE ersetzt ein erneuter Skriptlauf das alte Fenster.
@@ -289,7 +290,7 @@ fn ui_window(title: String, width: Option<f32>, height: Option<f32>) -> u64 {
         (id, dropped)
     });
     drop(dropped);
-    id
+    Ok(id)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -477,8 +478,10 @@ fn ui_is_open(window: u64) -> bool {
 
 /// Legt Text in die Zwischenablage (wird von der App im nächsten Frame übernommen).
 #[pyfunction(name = "setClipboard")]
-fn set_clipboard(text: String) {
+fn set_clipboard(text: String) -> PyResult<()> {
+    crate::sandbox::desktop_only("Clipboard")?;
     state(|s| s.clipboard = Some(text));
+    Ok(())
 }
 
 const UI_PY: &str = include_str!("ui.py");

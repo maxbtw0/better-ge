@@ -785,13 +785,14 @@ fn set_world_matrices(nodes: Vec<usize>, matrices: Vec<Rows>) -> PyResult<()> {
 
 #[pyfunction(name = "hasTerrain")]
 fn has_terrain() -> PyResult<bool> {
-    ctx(|c| Ok(c.terrain_height.is_some()))
+    ctx(|c| Ok(c.terrain_height.is_some() || c.map.shared_heightmap().is_some()))
 }
 
 #[pyfunction(name = "getTerrainHeight")]
 fn get_terrain_height(x: f32, z: f32) -> PyResult<Option<f32>> {
     ctx(|c| match c.terrain_height {
         Some(h) => Ok(h(x, z)),
+        None if c.map.shared_heightmap().is_some() => Ok(c.map.terrain_height_at(x, z)),
         None => Err(PyRuntimeError::new_err("no terrain loaded")),
     })
 }
@@ -1090,6 +1091,9 @@ fn insert_asset(path: &str, x: f32, y: f32, z: f32, reference: bool) -> PyResult
 #[pyo3(signature = (path, position=None, scale=1.0, zUp=false, textures=true, maxTexture=4096, directXNormals=false, lights=false, cameras=false))]
 #[allow(non_snake_case, clippy::too_many_arguments)]
 fn import_model(py: Python<'_>, path: &str, position: Option<V3>, scale: f32, zUp: bool, textures: bool, maxTexture: u32, directXNormals: bool, lights: bool, cameras: bool) -> PyResult<Vec<usize>> {
+    if textures {
+        crate::sandbox::desktop_only("Writing imported textures (use textures=False)")?;
+    }
     let (nodes, warnings) = ctx(|c| {
         let fail = |e: model_import::ImportError| err(SceneError::Invalid(e.to_string()));
         let options = model_import::Options { scale, z_up: zUp, textures, max_texture: maxTexture, directx_normals: directXNormals, lights, cameras };

@@ -149,6 +149,25 @@ fn target(path: &Path) -> Result<Target, ()> {
 }
 
 static SETTINGS: RwLock<Option<Settings>> = RwLock::new(None);
+// A headless process never switches back to the desktop editor. Only the
+// caller's export operation can publish files, outside the interpreter.
+static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn configure_headless(read_dirs: Vec<PathBuf>) {
+    HEADLESS.store(true, std::sync::atomic::Ordering::Release);
+    configure(Settings { folders: read_dirs, ..Settings::default() });
+}
+
+pub(crate) fn headless() -> bool {
+    HEADLESS.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub(crate) fn desktop_only(feature: &str) -> PyResult<()> {
+    if headless() {
+        return Err(pyo3::exceptions::PyRuntimeError::new_err(format!("{feature} is unavailable in headless mode")));
+    }
+    Ok(())
+}
 /// Gilt außerhalb eines Laufs, auch für Threads, die ein Skript gestartet hat.
 static BASE: RwLock<Option<Arc<Policy>>> = RwLock::new(None);
 /// Python samt Bibliotheken: für jeden lesbar, nur von hier kommen Erweiterungen mit nativem Code.
@@ -167,7 +186,7 @@ pub fn configure(settings: Settings) {
 
 fn policy(map: Option<&MapDocument>) -> Policy {
     let s = SETTINGS.read().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
-    let access = match (REMOTE.get(), s.protect) {
+    let access = match (REMOTE.get() || headless(), s.protect) {
         (true, _) => Access::Remote,
         (_, true) => Access::Protected,
         _ => Access::Full,
@@ -181,10 +200,10 @@ fn policy(map: Option<&MapDocument>) -> Policy {
         write.extend(s.scripts_dir);
         write.push(std::env::temp_dir());
     }
-    let mut read = Vec::new();
+    let mut read = if headless() { std::mem::take(&mut write) } else { Vec::new() };
     let mut never_write = Vec::new();
     if let Some(map) = map {
-        if let Some(file) = map.path() {
+        if let Some(file) = map.path().filter(|_| !headless()) {
             write.extend(scene::paths::mod_root(file).or_else(|| file.parent().map(Path::to_path_buf)));
         }
         let paths = map.path_config();
@@ -251,6 +270,9 @@ fn deny(what: impl std::fmt::Display) -> PyErr {
 const PROGRAMS: [&str; 13] = ["exe", "dll", "pyd", "com", "scr", "bat", "cmd", "ps1", "vbs", "msi", "lnk", "url", "hta"];
 
 fn write_error(p: &Policy, path: &Path, api: bool) -> Option<String> {
+    if headless() {
+        return Some("Headless Python cannot write files directly. Use save_as or --output".into());
+    }
     if p.access == Access::Full {
         return None;
     }

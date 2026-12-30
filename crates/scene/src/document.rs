@@ -2246,6 +2246,64 @@ impl MapDocument {
 
     // ------------------------------------------------------------------ save
 
+    /// Encode a headless export without writing through paths from the scene or
+    /// moving the live document's save point. The caller owns all destinations.
+    pub fn export_snapshot(&mut self, target: &Path, standalone: bool) -> Result<Vec<(PathBuf, Vec<u8>)>> {
+        let invalid = |e: String| SceneError::Invalid(e);
+        let base = self.base_dir();
+        let name = target.file_name().ok_or_else(|| invalid("Missing export filename".into()))?.to_string_lossy();
+        let mut files = Vec::new();
+        let mut xml = self.document().clone();
+        if self.shapes_dirty {
+            if let Some(shapes) = &self.shapes {
+                let mut shapes = shapes.clone();
+                crate::cooking::cook_missing(self.document(), self.scene_element(), &mut shapes);
+                let path = match self.shapes_file_ref() {
+                    Some(link) if !standalone && !link.starts_with('$') => self.resolve_path(&link),
+                    _ => {
+                        let node = xml.find(xml.root(), "Shapes").ok_or_else(|| invalid("Missing Shapes element".into()))?;
+                        let link = format!("{name}.shapes");
+                        xml.set(node, "externalShapesFile", &link);
+                        target.with_file_name(link)
+                    }
+                };
+                let bytes = shapes.to_bytes().map_err(|source| SceneError::Shapes { path: path.clone(), source })?;
+                files.push((path, bytes));
+            }
+        }
+        if self.animation.is_dirty() {
+            let plan = self.animation_save_plan(target, standalone)?;
+            if let Some((node, link)) = plan.link {
+                xml.set(node, "externalAnimFile", &link);
+            }
+            files.extend(plan.write);
+        }
+        for (path, doc) in self.unsaved_xml_files() {
+            if standalone {
+                return Err(invalid("To export additional XML files, open the mod folder or ZIP instead of an individual I3D".into()));
+            }
+            files.push((path, doc.to_bytes().map_err(|e| invalid(e.to_string()))?));
+        }
+        let mut layers = Vec::new();
+        self.encode_rasters(self.raster_save_plan(&base)?, |p, bytes| { layers.push((p, bytes)); Ok(()) })?;
+        self.encode_planes(&base, |p, bytes| { layers.push((p, bytes)); Ok(()) })?;
+        for (mut path, bytes) in layers {
+            if standalone {
+                // GDM/GRLE files can be referenced as PNG in the I3D.
+                let plane = self.plane_defs().into_iter().chain(self.mask_defs())
+                    .find(|d| self.resolve_path(&d.disk_filename()) == path);
+                let f = plane.and_then(|d| self.file(d.file_id)).or_else(|| self.files().iter().find(|f| f.path == path))
+                    .ok_or_else(|| invalid(format!("No fileId for {}", path.display())))?;
+                let link = format!("{name}.{}.{}", f.file_id, Path::new(&f.filename).extension().unwrap_or_default().to_string_lossy());
+                xml.set(f.node, "filename", &link);
+                path = target.with_file_name(link).with_extension(path.extension().unwrap_or_default());
+            }
+            files.push((path, bytes));
+        }
+        files.push((target.to_owned(), xml.to_bytes().map_err(|e| invalid(e.to_string()))?));
+        Ok(files)
+    }
+
     /// Save to `path` (i3d lossless; shapes re-encoded if modified, copied on save-as).
     pub fn save(&mut self, path: impl AsRef<Path>) -> Result<SaveReport> {
         self.save_with(path, &SaveOptions::default())

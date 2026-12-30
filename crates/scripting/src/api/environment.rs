@@ -151,6 +151,7 @@ fn get_environment_preset(py: Python<'_>, kind: &str, name: &str) -> PyResult<Py
 /// Einen Wert einer Voreinstellung ändern. In die Datei kommt er erst mit `saveEnvironment()`.
 #[pyfunction(name = "setEnvironmentPreset")]
 fn set_environment_preset(kind: &str, name: &str, key: &str, value: f32) -> PyResult<()> {
+    crate::sandbox::desktop_only("Editing environment presets")?;
     let k = preset_kind(kind)?;
     let f: &'static PresetField = k.fields().iter().find(|f| f.key == key).ok_or_else(|| PyValueError::new_err(format!("Value “{key}” does not exist")))?;
     if !value.is_finite() {
@@ -166,6 +167,7 @@ fn set_environment_preset(kind: &str, name: &str, key: &str, value: f32) -> PyRe
 /// Geänderte Voreinstellungen in die environment.xml der Map schreiben, liefert ihren Pfad.
 #[pyfunction(name = "saveEnvironment")]
 fn save_environment() -> PyResult<String> {
+    crate::sandbox::desktop_only("Saving environment presets")?;
     ctx(|c| {
         c.map.ensure_environment();
         c.map.save_environment().map(|p| p.display().to_string()).map_err(err)

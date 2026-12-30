@@ -339,11 +339,31 @@ impl Console {
     /// Ein Aufruf des MCP: ganzer Quelltext mit den engeren Rechten aus [`sandbox::Access::Remote`], als ein Undo-Schritt
     /// [`REMOTE_NAME`]. Nach `limit` wird das Skript abgebrochen und zurückgerollt, sonst hinge der Editor.
     pub fn run_remote(&mut self, source: &str, ctx: Option<Context<'_>>, limit: Duration) -> Result<RunOutput, RunError> {
+        self.run_limited(source, None, ctx, limit)
+    }
+
+    /// CLI scripts use normal file semantics, but the same limits and undo as MCP.
+    pub fn run_file(&mut self, source: &str, path: &Path, ctx: Context<'_>, limit: Duration) -> Result<RunOutput, RunError> {
+        self.run_limited(source, Some(path), Some(ctx), limit)
+    }
+
+    fn run_limited(&mut self, source: &str, file: Option<&Path>, ctx: Option<Context<'_>>, limit: Duration) -> Result<RunOutput, RunError> {
         let mut stopped = false;
         let mut run = || {
             exec(|py, builtins| {
                 let globals = self.namespace(py)?;
-                let (result, late) = limited(py, limit, || interactive(py, builtins, source, "<MCP>", &globals))?;
+                let (result, late) = limited(py, limit, || {
+                    if let Some(file) = file {
+                        let name = file.display().to_string();
+                        globals.set_item("__name__", "__main__")?;
+                        globals.set_item("__file__", &name)?;
+                        let code = builtins.call_method1("compile", (source, name, "exec"))?;
+                        builtins.call_method1("exec", (code, &globals))?;
+                        Ok(())
+                    } else {
+                        interactive(py, builtins, source, "<MCP>", &globals)
+                    }
+                })?;
                 stopped = late;
                 result
             })

@@ -44,6 +44,7 @@ pub(crate) fn take_preview() -> Option<ConfigPreview> {
 #[pyo3(signature = (enabled=true, xml=None, configs=None, *, brand=None, tire=None, fold=None, pipe=None))]
 #[allow(clippy::too_many_arguments)]
 fn setConfigPreview(enabled: bool, xml: Option<&str>, configs: Option<std::collections::BTreeMap<String, usize>>, brand: Option<String>, tire: Option<String>, fold: Option<f32>, pipe: Option<f32>) -> PyResult<()> {
+    crate::sandbox::desktop_only("Configuration preview")?;
     ctx(|c| {
         let xml = xml.map(|x| c.map.resolve_path(x));
         xml.as_deref().map_or(Ok(()), check_read)?;

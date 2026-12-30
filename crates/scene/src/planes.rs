@@ -321,6 +321,22 @@ impl MapDocument {
 
     /// Schreibt geänderte Planes nach `base` (Pfade wie in der i3d). Prüft vorher alle Ziele auf Schreibschutz.
     pub(crate) fn save_planes(&mut self, base: &Path) -> Result<Vec<PathBuf>> {
+        let mut written = Vec::new();
+        self.encode_planes(base, |target, bytes| {
+            if let Some(dir) = target.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| SceneError::Io { path: dir.to_path_buf(), source: e })?;
+            }
+            crate::document::write_atomic(&target, &bytes)?;
+            written.push(target);
+            Ok(())
+        })?;
+        for p in self.planes.loaded.values_mut() {
+            p.dirty = false;
+        }
+        Ok(written)
+    }
+
+    pub(crate) fn encode_planes(&mut self, base: &Path, mut emit: impl FnMut(PathBuf, Vec<u8>) -> Result<()>) -> Result<()> {
         let ids = self.dirty_planes();
         let mut targets = Vec::new();
         for id in &ids {
@@ -331,7 +347,6 @@ impl MapDocument {
             }
             targets.push(t);
         }
-        let mut written = Vec::new();
         for (id, target) in ids.iter().zip(targets) {
             let p = self.planes.loaded.get_mut(id).expect("geladen");
             let bytes = match (&p.image, &mut p.cache) {
@@ -344,14 +359,9 @@ impl MapDocument {
                     bytes
                 }
             };
-            if let Some(dir) = target.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| SceneError::Io { path: dir.to_path_buf(), source: e })?;
-            }
-            crate::document::write_atomic(&target, &bytes)?;
-            p.dirty = false;
-            written.push(target);
+            emit(target, bytes)?;
         }
-        Ok(written)
+        Ok(())
     }
 }
 
