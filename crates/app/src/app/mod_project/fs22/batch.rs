@@ -842,6 +842,8 @@ impl Plan {
                 } else if kind == Kind::Map {
                     map_scene::icons(&mut xml, &paths.data_dir, &mut log)?;
                     map_scene::water(&mut xml, &paths.data_dir, &mut log)?;
+                    map_scene::foliage(&mut xml, &mut log);
+                    map_scene::separators(&mut xml);
                     maps::collisions(&mut xml, &mut log)?;
                 } else {
                     let mixer = !entries.is_empty() && entries.iter().all(|e|

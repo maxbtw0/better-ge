@@ -4959,5 +4959,8 @@
  "Error – vehicle shader materials of the map stay as in FS22: {e}": "Fehler – Materialien der Map mit Fahrzeug-Shader bleiben wie im FS22: {e}",
  "Check – shape {id} is already damaged in the original and stays unchanged.": "Prüfen – Shape {id} ist schon im Original beschädigt und bleibt unverändert.",
  "Textures of filling types completed with relief and settings of FS25 – {}": "Texturen der Füllsorten mit Relief und Werten des FS25 ergänzt – {}",
- "Check – type {ty} · {name} removed, FS25 cannot combine it with {base} of the base type": "Prüfen – Typ {ty} · {name} entfernt, FS25 kann das nicht mit {base} des Grundtyps verbinden"
+ "Check – type {ty} · {name} removed, FS25 cannot combine it with {base} of the base type": "Prüfen – Typ {ty} · {name} entfernt, FS25 kann das nicht mit {base} des Grundtyps verbinden",
+ "Check – no occluders for a height map of {}², the game computes them on every start": "Prüfen – keine Verdecker für eine Höhenkarte mit {}², das Spiel berechnet sie bei jedem Start",
+ "Occluders of the terrain computed, the game loads the map without a long pause": "Verdecker des Geländes berechnet, das Spiel lädt die Map ohne lange Pause",
+ "{count} plant material(s) of FS22 no longer change color with the seasons, FS25 needs other textures for it": "{count} Pflanzenmaterial(ien) aus dem FS22 färben sich nicht mehr mit den Jahreszeiten, FS25 braucht dafür andere Texturen"
 }

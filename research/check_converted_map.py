@@ -99,5 +99,35 @@ for name in sorted(set(tipped) & set(fills)):
             if have != want:
                 bad.append(f"fill type {name}: {kind} {file} is {have}, the array needs {want}")
 
+# Without the occluder cache the game computes for minutes; the pause looks like a hang.
+# Only scenes the maps really load, mods keep old files around.
+i3ds, todo = set(), [os.path.normpath(os.path.join(mod, m)) for m in re.findall(r'<filename>([^<$]*\.i3d)', config)]
+while todo:
+    path = todo.pop()
+    if path in i3ds or not os.path.isfile(path):
+        continue
+    i3ds.add(path)
+    for name in re.findall(r'(?:filename|shapeSource|xmlFilename)="([^"$]*\.(?:i3d|xml))"', read(path)):
+        todo += [os.path.normpath(os.path.join(base, name)) for base in (os.path.dirname(path), mod)]
+i3ds = sorted(p for p in i3ds if p.endswith(".i3d"))
+if not i3ds:
+    bad.append("no scene found in the map configuration")
+for path in i3ds:
+    text, rel = read(path), os.path.relpath(path, mod)
+    if "<TerrainTransformGroup" in text and re.search(r"<OccluderLods>", text):
+        cache = path + ".terrain.occluders.cache"
+        lods = re.search(r'occNumLODs="(\d+)"', text)[1]
+        if not os.path.isfile(cache):
+            bad.append(f"{rel}: no terrain occluder cache")
+        elif open(cache, "rb").read(12)[8:12] != int(lods).to_bytes(4, "little"):
+            bad.append(f"{rel}: occluder cache does not fit occNumLODs={lods}")
+    shader = {m[1] for m in re.finditer(r'<File fileId="(\d+)" filename="[^"]*fruitGrowthFoliageShader.xml"', text)}
+    n = sum(1 for m in re.finditer(r"<Material ([^>]*)>(.*?)</Material>", text, re.S)
+            if "SEASONAL" in m[1] and "mMaskMap" not in m[2] and re.search(r'customShaderId="(\d+)"', m[1])[1] in shader)
+    if n:
+        bad.append(f"{rel}: {n} seasonal plant materials without mMaskMap")
+    if re.search(r'<Attribute [^>]*value="[^"]*\\[^"]*\.xml"', text):
+        bad.append(f"{rel}: backslash in a path")
+
 print("\n".join(bad) or "ok")
 sys.exit(bool(bad))

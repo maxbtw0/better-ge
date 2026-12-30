@@ -14,6 +14,7 @@ extern crate i18n;
 pub mod gdm;
 pub mod grid;
 pub mod grle;
+pub mod occluders;
 pub mod png_io;
 pub mod weights;
 pub mod blend;

@@ -233,9 +233,77 @@ pub(super) fn start_lists(meta: &mut Document, root: &Path, changes: &mut BTreeM
     Ok(())
 }
 
+/// `SEASONAL` tints one picture in FS22. FS25 expects a picture with four seasons and a mask with the outline of the
+/// leaves, without which the plants lose their shape. They keep their look without the variation.
+pub(super) fn foliage(xml: &mut Document, log: &mut Vec<String>) {
+    let mut count = 0;
+    for m in xml.iter_tag("Material").collect::<Vec<_>>() {
+        let new = match xml.get_raw(m, "customShaderVariation") {
+            Some("SEASONAL") => None,
+            Some("BILLBOARD_SEASONAL") => Some("BILLBOARD"),
+            _ => continue,
+        };
+        let shader = xml.get_raw(m, "customShaderId").and_then(|id| {
+            let file = xml.iter_tag("File").find(|&f| xml.get_raw(f, "fileId") == Some(id))?;
+            xml.get(file, "filename")
+        });
+        let masked = xml.children(m).any(|c| xml.get_raw(c, "name") == Some("mMaskMap"));
+        if masked || !shader.is_some_and(|s| s.ends_with("fruitGrowthFoliageShader.xml")) {
+            continue;
+        }
+        match new {
+            Some(v) => {
+                xml.set(m, "customShaderVariation", v);
+            }
+            None => {
+                xml.remove_attr(m, "customShaderVariation");
+            }
+        }
+        count += 1;
+    }
+    if count > 0 {
+        log.push(t!("{count} plant material(s) of FS22 no longer change color with the seasons, FS25 needs other textures for it"));
+    }
+}
+
+/// Paths in user attributes with backslashes do not work on consoles, the game warns about them.
+pub(super) fn separators(xml: &mut Document) {
+    for n in xml.iter_tag("Attribute").collect::<Vec<_>>() {
+        let new = xml.get(n, "value").filter(|v| v.contains('\\') && Path::new(v.as_ref()).extension().is_some_and(|e| e.len() <= 4)).map(|v| v.replace('\\', "/"));
+        if let Some(v) = new {
+            xml.set(n, "value", &v);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plants_without_a_mask_leave_the_seasonal_shader() -> Result<()> {
+        let mut xml = Document::parse(
+            r#"<i3D><Files><File fileId="4" filename="$data/shaders/fruitGrowthFoliageShader.xml"/><File fileId="5" filename="$data/shaders/treeBranchShader.xml"/></Files><Materials>
+<Material name="a" customShaderId="4" customShaderVariation="SEASONAL"><Custommap name="alphaMap" fileId="1"/></Material>
+<Material name="b" customShaderId="4" customShaderVariation="BILLBOARD_SEASONAL"/>
+<Material name="c" customShaderId="4" customShaderVariation="SEASONAL"><Custommap name="mMaskMap" fileId="1"/></Material>
+<Material name="d" customShaderId="5" customShaderVariation="SEASONAL"/></Materials></i3D>"#,
+        )?;
+        let mut log = vec![];
+        foliage(&mut xml, &mut log);
+        let left = xml.iter_tag("Material").map(|m| xml.get_raw(m, "customShaderVariation")).collect::<Vec<_>>();
+        assert_eq!(left, [None, Some("BILLBOARD"), Some("SEASONAL"), Some("SEASONAL")]);
+        assert_eq!(log.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn paths_in_attributes_use_slashes() -> Result<()> {
+        let mut xml = Document::parse(r#"<i3D><UserAttributes><Attribute name="xmlFilename" type="string" value="maps\xml\a.xml"/><Attribute name="text" type="string" value="a\b"/></UserAttributes></i3D>"#)?;
+        separators(&mut xml);
+        assert_eq!(xml.iter_tag("Attribute").map(|n| xml.get_raw(n, "value").unwrap()).collect::<Vec<_>>(), ["maps/xml/a.xml", r"a\b"]);
+        Ok(())
+    }
 
     fn data(name: &str) -> Result<PathBuf> {
         let dir = crate::references::tests::temp_dir(name);

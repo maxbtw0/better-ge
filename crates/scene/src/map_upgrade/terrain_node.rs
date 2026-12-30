@@ -101,9 +101,27 @@ pub(super) fn convert(p: &Proposal, m: &mut Merge, out: &mut Output) -> Result<W
         m.doc.set(terrain, name, &value);
     }
     replace(m, terrain, from_terrain, "OccluderLods")?;
+    occluders(p, m, &world, out)?;
     replace(m, layers, from_layers, "LayerAttributes")?;
     info_layers(p, m, &world, out)?;
     Ok(world)
+}
+
+/// Without this file the game stands still for minutes while loading.
+fn occluders(p: &Proposal, m: &mut Merge, world: &World, out: &mut Output) -> Result<()> {
+    let Some(mesh) = terrain::occluders::Occluders::build(&world.heights, world.height_scale, world.spacing) else {
+        out.log.push(t!("Check – no occluders for a height map of {}², the game computes them on every start", world.heights.width));
+        return Ok(());
+    };
+    m.doc.set(world.terrain, "occNumLODs", &mesh.lods.to_string());
+    for lod in m.doc.iter_tag("OccluderLod").collect::<Vec<_>>() {
+        if number::<u32>(m.doc, lod, "occLodLevel").is_some_and(|l| l > mesh.lods) {
+            m.remove(lod)?;
+        }
+    }
+    out.files.insert(PathBuf::from(format!("{}.terrain.occluders.cache", slashes(&p.source.scene))), mesh.write());
+    out.log.push(t!("Occluders of the terrain computed, the game loads the map without a long pause").to_string());
+    Ok(())
 }
 
 /// Exchanges a child element for the one of the base-game map.

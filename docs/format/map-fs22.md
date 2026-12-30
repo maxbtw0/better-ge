@@ -91,6 +91,17 @@ Trigger nach ihren alten Bits.
   Spezialisierungen registrieren `updateHeadRotation`, der Typ lädt dann nicht. FS22-Maps drehen damit Lüfter. Der
   Konverter nimmt `windTurbine` heraus, die Lüfter stehen still.
 
+## Pflanzen mit `SEASONAL` (verifiziert an den Shadern beider Spiele)
+
+Im FS22 tönt die Variante ein normales Bild. Im FS25 erwartet sie ein Bild mit vier Jahreszeiten und `mMaskMap` mit dem Umriss
+der Blätter, sonst meldet das Spiel „Missing texture 'mMaskMap'“. Der Konverter nimmt `SEASONAL` heraus
+(`BILLBOARD_SEASONAL` → `BILLBOARD`), die Pflanzen behalten ihr Aussehen und färben sich nicht mehr um.
+
+## Verdecker des Geländes
+
+`<map>.i3d.terrain.occluders.cache` wird aus dem neuen Höhenmodell berechnet, Aufbau in [terrain.md](terrain.md). Dazu
+steht `occNumLODs="0"` im Gelände.
+
 ## Szene
 
 - **Trigger-Symbole:** FS22-Maps enthalten sie als blaues Mesh mit `markerIcons_diffuse`. FS25 bindet je Symbol
