@@ -7,7 +7,7 @@
 //! `--reloads n`: davor die Map n-mal neu laden und den Speicherverbrauch melden;
 //! `--select name`: Node nach dem Laden auswählen;
 //! `--ui-script datei`: Eingaben abspielen und Bilder speichern, siehe `ui_script`;
-//! `--headless`: CLI oder eigenständiger MCP-Server ohne eframe und GPU, siehe docs/headless.md;
+//! `--headless`: CLI oder eigenständiger MCP-Server, GPU nur für Bildausgabe, siehe docs/headless.md;
 //! `--mcp`: MCP über stdin/stdout für KI-Programme, reicht Aufrufe an den laufenden Editor weiter, siehe `mcp`;
 //! `--mcp-dir ordner`: anderer Ordner für die Zugangsdaten (Tests); der Editor startet den Server dann unabhängig von den
 //! Einstellungen;

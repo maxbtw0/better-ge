@@ -1,4 +1,4 @@
-//! XML-only by default. Python sessions need a real project directory for lazy asset reads.
+//! XML-only by default. Rendering and Python need a real directory for lazy asset reads.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
@@ -203,7 +203,7 @@ impl Project {
         &mut self,
         requested: Option<&str>,
         mut paths: PathConfig,
-        python: bool,
+        load_assets: bool,
         root: &Path,
     ) -> Result<(String, MapDocument)> {
         let scene = match (requested, self.scenes.as_slice()) {
@@ -212,7 +212,7 @@ impl Project {
             _ => return Err(format!("Select one scene from inspect_project ({} I3Ds)", self.scenes.len()).into()),
         };
         let (bytes, file) = match &self.source {
-            Source::Archive if python => {
+            Source::Archive if load_assets => {
                 let dir = unpack(&self.path)?;
                 let file = within(&dir.root, Path::new(scene))?;
                 self.scratch = Some(dir);
@@ -230,7 +230,7 @@ impl Project {
             return Err("Expected an I3D document".into());
         }
         let mut shapes = None;
-        if python {
+        if load_assets {
             let base = file.as_deref().and_then(Path::parent).ok_or("Missing project directory")?;
             // External asset installation copies to this directory; headless exports are explicit.
             paths.protected_dirs.push(base.join(scene::asset_catalog::INSTALL_DIR));
@@ -249,7 +249,7 @@ impl Project {
         if map.scene_element().is_none() {
             return Err("I3D has no Scene".into());
         }
-        if python && map.terrain_node().is_some() {
+        if load_assets && map.terrain_node().is_some() {
             let _ = map.load_heightmap();
         }
         Ok((scene.to_string(), map))

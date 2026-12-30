@@ -72,10 +72,21 @@ pub fn hit(o: &OpenMap, r: Ray, eye: Option<Vec3>) -> Option<(Option<NodeId>, f3
 
 // Sample actual pick rays so a building in front of another gets the label.
 pub fn visible(o: &OpenMap, c: &EditorCamera) -> Vec<(NodeId, [u32; 2], usize)> {
+    sample_visible([W, H], |x, y| {
+        hit(o, pixel(c, x, y), Some(c.position)).and_then(|(n, _)| n)
+    })
+}
+
+pub(crate) fn sample_visible(
+    [w, h]: [u32; 2],
+    mut pick_at: impl FnMut(f32, f32) -> Option<NodeId>,
+) -> Vec<(NodeId, [u32; 2], usize)> {
     let mut groups = HashMap::<NodeId, Vec<[u32; 2]>>::new();
-    for y in (20..H).step_by(40) {
-        for x in (20..W).step_by(40) {
-            if let Some((Some(n), _)) = hit(o, pixel(c, x as f32, y as f32), Some(c.position)) {
+    for row in 0..18 {
+        let y = (2 * row + 1) * h / 36;
+        for col in 0..32 {
+            let x = (2 * col + 1) * w / 64;
+            if let Some(n) = pick_at(x as f32, y as f32) {
                 groups.entry(n).or_default().push([x, y]);
             }
         }
@@ -204,7 +215,10 @@ pub fn query(o: &mut OpenMap, c: &EditorCamera, p: &Value) -> Reply {
                 .filter(|d| !d.foliage_types.is_empty())
             {
                 if o.map.plane(d.file_id).is_none() {
-                    scripting::sandbox::check_remote_read(&o.map, &o.map.resolve_path(&d.disk_filename()))?;
+                    scripting::sandbox::check_remote_read(
+                        &o.map,
+                        &o.map.resolve_path(&d.disk_filename()),
+                    )?;
                 }
                 let v = o
                     .map

@@ -22,7 +22,7 @@ fn node(map: &MapDocument, id: NodeId) -> Value {
         "worldPosition":map.world_matrix(id).map(|m|m.w_axis.truncate().to_array())})
 }
 
-fn resolve(map: &MapDocument, key: &Value) -> Result<NodeId> {
+pub(super) fn resolve(map: &MapDocument, key: &Value) -> Result<NodeId> {
     if let Some(key) = key.as_str() {
         return map.resolve_id(key).ok_or_else(|| "Unknown or expired stableId".into());
     }

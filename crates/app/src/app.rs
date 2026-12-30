@@ -33,6 +33,7 @@ mod replace;
 pub mod transfer;
 mod freeze;
 mod mcp_calls;
+pub(crate) use mcp_calls::{capture, spatial};
 mod navmesh;
 mod export;
 mod mod_project;
@@ -2982,7 +2983,7 @@ pub fn apply_lights(vp: &mut crate::panels::viewport::ViewportState, map: &scene
 ///   Himmel; Schatten nur mit `castShadowMap`.
 /// - Nur Punkt-/Spotlichter: keine Sonne, kein Himmel – die Lichter bestimmen die direkte Beleuchtung.
 /// - Gar keine sichtbaren Lichter: neutrale Standardbeleuchtung ohne Schatten (wie Blenders Solid-Ansicht).
-fn apply_lighting(st: &mut render::RenderSettings, lights: &scene::SceneLights) -> Vec<render::LocalLight> {
+pub(crate) fn apply_lighting(st: &mut render::RenderSettings, lights: &scene::SceneLights) -> Vec<render::LocalLight> {
     let d = render::RenderSettings::default();
     st.background = if lights.sun.is_some() { render::Background::Sky } else { render::Background::Grey };
     st.sun_direction = lights.sun.map_or(d.sun_direction, |s| s.direction);

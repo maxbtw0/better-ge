@@ -1,7 +1,9 @@
-//! Windowless CLI and stateful stdio server. Python is opt-in.
+//! Windowless CLI and stateful stdio server. Rendering and Python are opt-in.
+mod gpu;
 mod project;
 mod scene;
 mod tools;
+mod view;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
@@ -17,7 +19,8 @@ const HELP: &str =
     "betterGE --headless info|check|find PATH [--scene RELATIVE.i3d] [--name NAME] [--tag TAG] [--limit N] [--offset N]
 betterGE --headless edit PATH --patch edits.json [--scene RELATIVE.i3d] (--dry-run | --output NEW.i3d|NEW.zip)
 betterGE --headless run SCRIPT.py --input PATH [--scene RELATIVE.i3d] [--output NEW.i3d|NEW.zip] [--timeout SECONDS]
-betterGE --headless --mcp --root DIRECTORY [--write [--python]]
+betterGE --headless render PATH --output NEW.png [--scene RELATIVE.i3d] [--size 1280x720] [--camera X,Y,Z,YAW,PITCH] [--look-at X,Y,Z] [--node ID] [--overview] [--ids]
+betterGE --headless --mcp --root DIRECTORY [--render] [--write [--python]]
 PATH: .i3d, mod folder, modDesc.xml or mod ZIP. Output is always JSON. See docs/headless.md.";
 
 struct Open {
@@ -26,6 +29,7 @@ struct Open {
     map: MapDocument,
     exported: Option<u64>,
     console: scripting::Console,
+    view: Option<view::View>,
 }
 
 impl Open {
@@ -77,6 +81,9 @@ struct Session {
     paths: PathConfig,
     write: bool,
     python: bool,
+    rendering: bool,
+    gpu: Option<gpu::Gpu>,
+    prepared: Option<Box<gpu::Prepared>>,
     docs: BTreeMap<u64, Open>,
     next: u64,
 }
@@ -89,7 +96,7 @@ fn string<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 impl Session {
-    fn new(root: &Path, write: bool, python: bool) -> Result<Self> {
+    fn new(root: &Path, write: bool, python: bool, rendering: bool) -> Result<Self> {
         if python && !write {
             return Err("--python also requires --write".into());
         }
@@ -107,14 +114,52 @@ impl Session {
             root,
             write,
             python,
+            rendering: rendering || python,
+            gpu: None,
+            prepared: None,
             paths,
             docs: BTreeMap::new(),
             next: 1,
         })
     }
 
+    fn view(&mut self, name: &str, args: &Value, output: Option<&Path>) -> Result<Value> {
+        let id = args["document"].as_u64().ok_or("Expected integer document handle")?;
+        let doc = self.docs.get_mut(&id).ok_or("Document is not open")?;
+        if self.gpu.is_none() {
+            self.gpu = Some(gpu::Gpu::new()?);
+        }
+        let gpu = self.gpu.as_ref().unwrap();
+        if self.prepared.as_ref().is_none_or(|s| !s.reusable(id, &doc.map)) {
+            self.prepared = None;
+            self.prepared = Some(Box::new(gpu::Prepared::load(gpu, id, &mut doc.map)?));
+        }
+        let prepared = self.prepared.as_mut().unwrap();
+        prepared.refresh(gpu, &doc.map);
+        let view = view::View::from_args(doc.view, prepared, &doc.map, args, if output.is_some() { 4096 } else { 1568 })?;
+        let result = match name {
+            "get_camera" | "set_camera" => view.info(),
+            "pick_pixel" => view.pick(prepared, &doc.map, args)?,
+            "screenshot" => {
+                let (image, mut info) = view.screenshot(gpu, prepared, &doc.map, args)?;
+                if let Some(path) = output {
+                    view::save_png(path, &image)?;
+                    info["output"] = json!(path);
+                } else {
+                    let mut data = crate::mcp::encode(&image, None)?;
+                    info.as_object_mut().unwrap().append(data.as_object_mut().unwrap());
+                }
+                info
+            }
+            _ => return Err("Unknown camera command".into()),
+        };
+        doc.view = Some(view);
+        Ok(result)
+    }
+
     fn call(&mut self, name: &str, args: &Value) -> Result<Value> {
         match name {
+            "get_camera" | "set_camera" | "screenshot" | "pick_pixel" if self.rendering => return self.view(name, args, None),
             "api_reference" if self.python => {
                 let result = scripting::reference::lookup(args["search"].as_str().unwrap_or(""));
                 return Ok(json!({"reference":result}));
@@ -126,7 +171,7 @@ impl Session {
                     return Ok(project.info());
                 }
                 let requested = args.get("scene").map(|_| string(args, "scene")).transpose()?;
-                let (scene, map) = project.open(requested, self.paths.clone(), self.python, &self.root)?;
+                let (scene, map) = project.open(requested, self.paths.clone(), self.rendering, &self.root)?;
                 let id = self.next;
                 self.next += 1;
                 let doc = Open {
@@ -135,14 +180,17 @@ impl Session {
                     map,
                     exported: None,
                     console: scripting::Console::default(),
+                    view: None,
                 };
                 let info = doc.info(id);
                 self.docs.insert(id, doc);
                 return Ok(info);
             }
             "list_documents" => {
-                return Ok(json!({"root":self.root,"write":self.write,"python":self.python,
-                "documents":self.docs.iter().map(|(&id,doc)|doc.info(id)).collect::<Vec<_>>()}))
+                return Ok(
+                    json!({"root":self.root,"write":self.write,"python":self.python,"render":self.rendering,
+                "documents":self.docs.iter().map(|(&id,doc)|doc.info(id)).collect::<Vec<_>>()}),
+                )
             }
             _ => {}
         }
@@ -158,6 +206,9 @@ impl Session {
             "close_document" => {
                 if doc.unexported() && args["discard"] != true {
                     return Err("Unexported changes. Use save_as or discard=true".into());
+                }
+                if self.prepared.as_ref().is_some_and(|s| s.document == id) {
+                    self.prepared = None;
                 }
                 self.docs.remove(&id);
                 Ok(json!({"closed":id}))
@@ -188,6 +239,7 @@ impl Session {
     fn serve(&mut self) -> Result<()> {
         let write = self.write;
         let python = self.python;
+        let rendering = self.rendering;
         let mut stdout = std::io::stdout().lock();
         // Keep edits, undo and save requests ordered, including pipelined input.
         for line in std::io::stdin().lock().lines() {
@@ -199,7 +251,7 @@ impl Session {
                 &line,
                 "better-ge-headless",
                 tools::INSTRUCTIONS,
-                || tools::list(write, python),
+                || tools::list(write, python, rendering),
                 |name, args| self.call(name, args).map_err(|e| e.to_string()),
             ) {
                 writeln!(stdout, "{answer}")?;
@@ -218,6 +270,8 @@ pub fn run(args: Vec<String>) -> Result<()> {
     let mut patch = None;
     let mut output = None;
     let mut python = false;
+    let mut rendering = false;
+    let mut camera = json!({});
     let mut input_path = None;
     let mut timeout = None;
     let mut args = args.into_iter();
@@ -232,6 +286,24 @@ pub fn run(args: Vec<String>) -> Result<()> {
             "--mcp" => server = true,
             "--write" => write = true,
             "--python" => python = true,
+            "--render" => rendering = true,
+            "--ids" | "--overview" => camera[&a[2..]] = json!(true),
+            "--node" => camera["node"] = json!(value()?.parse::<u32>()?),
+            "--fov" | "--time" => camera[&a[2..]] = json!(value()?.parse::<f32>()?),
+            "--ortho-height" => camera["orthoHeight"] = json!(value()?.parse::<f32>()?),
+            "--size" => {
+                camera["size"] = json!(value()?
+                    .split(['x', 'X'])
+                    .map(str::parse::<u32>)
+                    .collect::<std::result::Result<Vec<_>, _>>()?)
+            }
+            "--camera" | "--look-at" => {
+                let key = if a == "--camera" { "camera" } else { "lookAt" };
+                camera[key] = json!(value()?
+                    .split(',')
+                    .map(str::parse::<f32>)
+                    .collect::<std::result::Result<Vec<_>, _>>()?);
+            }
             "--input" => input_path = Some(value()?),
             "--timeout" => timeout = Some(value()?.parse::<u64>()?),
             "--dry-run" => dry = true,
@@ -246,6 +318,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
     }
     if server {
         if !positional.is_empty()
+            || camera != json!({})
             || input_path.is_some()
             || timeout.is_some()
             || output.is_some()
@@ -255,16 +328,24 @@ pub fn run(args: Vec<String>) -> Result<()> {
         {
             return Err(HELP.into());
         }
-        return Session::new(&root.ok_or("Headless MCP requires --root DIRECTORY")?, write, python)?.serve();
+        return Session::new(
+            &root.ok_or("Headless MCP requires --root DIRECTORY")?,
+            write,
+            python,
+            rendering,
+        )?
+        .serve();
     }
     let [cmd, arg] = positional.as_slice() else {
         return Err(HELP.into());
     };
     if root.is_some()
+        || rendering
+        || (cmd != "render" && camera != json!({}))
         || write
         || python
         || (cmd != "edit" && (dry || patch.is_some()))
-        || (cmd != "run" && (timeout.is_some() || input_path.is_some() || (cmd != "edit" && output.is_some())))
+        || (cmd != "run" && (timeout.is_some() || input_path.is_some() || (cmd != "edit" && cmd != "render" && output.is_some())))
     {
         return Err(HELP.into());
     }
@@ -278,7 +359,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
     if input.file_name().is_some_and(|s| s.eq_ignore_ascii_case("modDesc.xml")) {
         base = base.parent().unwrap_or(base);
     }
-    let mut session = Session::new(base, cmd == "edit" || cmd == "run", cmd == "run")?;
+    let mut session = Session::new(base, cmd == "edit" || cmd == "run", cmd == "run", cmd == "render")?;
     options["path"] = json!(input);
     if cmd == "info" && options.get("scene").is_none() {
         let info = session.call("inspect_project", &options)?;
@@ -290,6 +371,17 @@ pub fn run(args: Vec<String>) -> Result<()> {
     let info = session.call("open_document", &options)?;
     options["document"] = info["document"].clone();
     let mut result = match cmd.as_str() {
+        "render" => {
+            let path = std::path::absolute(output.take().ok_or("Missing --output NEW.png")?)?;
+            if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"))
+                || session.paths.is_protected(&path)
+                || path.exists()
+            {
+                return Err("Choose a new PNG outside the protected game directory".into());
+            }
+            camera["document"] = info["document"].clone();
+            session.view("screenshot", &camera, Some(&path))?
+        }
         "info" => {
             let mut data = info;
             data["project"] = session.call("inspect_project", &options)?;

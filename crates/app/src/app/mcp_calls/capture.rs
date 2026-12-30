@@ -31,25 +31,27 @@ fn render_view(rs: &RenderState, c: &EditorCamera, time: f32) -> Result<ColorIma
         .get_mut::<ViewportResources>()
         .ok_or("No viewport renderer")?
         .scene;
-    draw(scene, device, queue, c, time)
+    draw(scene, device, queue, c, time, [W, H])
 }
 
-fn draw(
+pub(crate) fn draw(
     scene: &mut render::SceneRenderer,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     c: &EditorCamera,
     time: f32,
+    [w, h]: [u32; 2],
 ) -> Result<ColorImage, String> {
-    let mut target = render::RenderTarget::new(device, [W, H], scene.config().sample_count);
+    let mut target = render::RenderTarget::new(device, [w, h], scene.config().sample_count);
+    let stride = (4 * w).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let blit = render::Blitter::new(device, format, 1, &target);
     let group = blit.bind_group(device, &target);
     let out = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("MCP view"),
         size: wgpu::Extent3d {
-            width: W,
-            height: H,
+            width: w,
+            height: h,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -62,15 +64,15 @@ fn draw(
     let view = out.create_view(&Default::default());
     let read = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("MCP pixels"),
-        size: (W * H * 4) as u64,
+        size: (stride * h) as u64,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
     let height = scene.viewport_height;
-    scene.viewport_height = H;
+    scene.viewport_height = h;
     scene.reset_exposure();
-    scene.prepare(device, queue, &c.params(W as f32 / H as f32), time);
+    scene.prepare(device, queue, &c.params(w as f32 / h as f32), time);
     scene.render_shadows(&mut encoder);
     scene.render(device, &mut encoder, &mut target);
     scene.viewport_height = height;
@@ -100,7 +102,7 @@ fn draw(
             buffer: &read,
             layout: wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(W * 4),
+                bytes_per_row: Some(stride),
                 rows_per_image: None,
             },
         },
@@ -119,14 +121,29 @@ fn draw(
     rx.try_recv()
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
-    let image =
-        ColorImage::from_rgba_unmultiplied([W as usize, H as usize], &slice.get_mapped_range());
+    let data = slice.get_mapped_range();
+    let size = [w as usize, h as usize];
+    let image = if stride == 4 * w {
+        ColorImage::from_rgba_unmultiplied(size, &data)
+    } else {
+        let rgba: Vec<u8> = data
+            .chunks_exact(stride as usize)
+            .flat_map(|row| row[..4 * w as usize].iter().copied())
+            .collect();
+        ColorImage::from_rgba_unmultiplied(size, &rgba)
+    };
+    drop(data);
     read.unmap();
     Ok(image)
 }
 
 // Three-by-five digits, doubled for contrast at native image size.
-fn label(image: &mut ColorImage, [x, y]: [u32; 2], id: usize, used: &mut Vec<[usize; 4]>) -> bool {
+pub(crate) fn label(
+    image: &mut ColorImage,
+    [x, y]: [u32; 2],
+    id: usize,
+    used: &mut Vec<[usize; 4]>,
+) -> bool {
     const DIGITS: [u16; 10] = [
         0o75557, 0o26227, 0o71747, 0o71717, 0o55711, 0o74717, 0o74757, 0o71111, 0o75757, 0o75717,
     ];
@@ -211,7 +228,15 @@ fn mcp_gpu_readback() {
     render::request_texture_features(adapter.features(), &adapter.limits(), &mut desc);
     let (device, queue) = pollster::block_on(adapter.request_device(&desc)).unwrap();
     let mut scene = render::SceneRenderer::new(&device, &queue, Default::default());
-    let image = draw(&mut scene, &device, &queue, &EditorCamera::default(), 0.).unwrap();
+    let image = draw(
+        &mut scene,
+        &device,
+        &queue,
+        &EditorCamera::default(),
+        0.,
+        [W, H],
+    )
+    .unwrap();
     assert_eq!(image.size, [1280, 720]);
     assert!(image
         .pixels

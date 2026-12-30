@@ -1,6 +1,6 @@
 # Better GE ohne Editorfenster
 
-Die Release-EXE öffnet mit `--headless` keine Oberfläche und benötigt keine GPU. Nur die Ausführung eines Skripts startet den Python-Interpreter. Die installierte Version bringt die passende Python-Laufzeit mit. Bei einer portablen Version die EXE zusammen mit den Bibliotheken und dem Ordner `betterGE-python` verwenden. Der Aufruf `--mcp` allein verbindet sich weiterhin mit dem geöffneten Editor.
+Die Release-EXE öffnet mit `--headless` keine Oberfläche. Nur die Kamerawerkzeuge und der CLI-Befehl `render` benötigen eine wgpu-kompatible GPU. Nur die Ausführung eines Skripts startet den Python-Interpreter. Die installierte Version bringt die passende Python-Laufzeit mit. Bei einer portablen Version die EXE zusammen mit den Bibliotheken und dem Ordner `betterGE-python` verwenden. Der Aufruf `--mcp` allein verbindet sich weiterhin mit dem geöffneten Editor.
 
 ## CLI in PowerShell
 
@@ -92,14 +92,49 @@ In `run_python` ist `ge` bereits geladen. Python verwendet interne Knotennummern
 
 Ein Stapel entspricht einem Undo-Schritt. Scheitert ein Eintrag, rollt der Server den ganzen Stapel zurück. Für den Materialwechsel eines Shapes dient etwa `{"node":42,"material":{"slot":0,"materialId":5}}`. Die Zählung beginnt bei 0, das Material muss existieren.
 
+## KI-Kamera und PNG-Ausgabe
+
+Mit `--render` stehen die Kamerawerkzeuge auch bei reinem Lesezugriff zur Verfügung. `--write --python` schließt sie bereits ein. Der erste Kameraaufruf lädt die GPU-Daten. Bei großen Maps kann das länger als eine Minute dauern. Für solche Projekte beim MCP-Client ein ausreichend langes Zeitlimit wählen, beispielsweise 180 Sekunden.
+
+```powershell
+& $ge --headless --mcp --root "D:\Mods" --render
+```
+
+Jedes geöffnete Dokument hat eine eigene Kamera. Sie verwendet bei Maps die gespeicherte Perspektive als Startwert, falls vorhanden. Bei Modellen wählt sie einen Ausschnitt um das Objekt. Kamerabewegungen ändern weder die I3D noch den Undo-Verlauf. Der Server hält die zuletzt verwendete Szene auf der GPU. Positionsänderungen und weitere Perspektiven derselben Szene verwenden die geladenen Ressourcen weiter.
+
+| Werkzeug | Beispiel nach `open_document` | Ergebnis |
+|---|---|---|
+| `get_camera` | `{"document":1}` | Position, Winkel, Sichtfeld, orthografische Höhe und Bildgröße |
+| `set_camera` | `{"document":1,"camera":[10,6,20,0,0],"lookAt":[0,3,0],"fov":50}` | Kamera platzieren und auf einen Weltpunkt ausrichten |
+| `screenshot` | `{"document":1,"node":42,"ids":true,"size":[1280,720]}` | Knoten einrahmen, PNG und Metadaten einschließlich nummerierter Objekte zurückgeben |
+| `pick_pixel` | `{"document":1,"pixel":[640,360]}` | Treffer ab der linken oberen Bildecke mit Weltposition und Objekt oder Gelände, sonst `hit: null` |
+
+`screenshot` zeigt auch ungespeicherte Änderungen. Alle Kameraoptionen von `set_camera` funktionieren direkt in `screenshot` und bleiben pro Dokument erhalten. Für einen Vorher-Nachher-Vergleich beim zweiten Bild nur `document` angeben. Mit `reset: true` wird wieder die Ausgangsperspektive gewählt.
+
+- `camera` enthält X, Y, Z in Metern, danach Yaw und Pitch in Grad. Y zeigt nach oben, der Blick bei 0° entlang −Z. `lookAt` ersetzt die Richtung. Der vertikale Bildwinkel `fov` liegt zwischen 5° und 150°.
+- `node` akzeptiert eine eindeutige XML-Nummer oder die `stableId` aus `find_nodes`, `pick_pixel` oder den Bildmarkierungen. Beim Einrahmen bleibt die Blickrichtung erhalten.
+- `overview: true` zeigt das gesamte Terrain senkrecht von oben. Für einen Ausschnitt `camera` mit Pitch −90° und `orthoHeight` in Metern angeben. Eine neue `camera` ohne `orthoHeight` schaltet zurück zur Perspektive.
+- `size` ist Breite und Höhe in Pixeln, standardmäßig 1280 × 720. Jede Seite darf bei MCP 128 bis 1568 und bei der CLI 128 bis 4096 Pixel lang sein.
+- `ids: true` nummeriert bis zu 60 per Stichprobe gefundene Objekte. Die Liste `labels` ordnet Nummern den Knoten zu. Kleine oder teilweise verdeckte Objekte können fehlen. Die Pixelauswahl prüft Meshes und Gelände. Transparente Bereiche einer Textur können dabei das dahinterliegende Objekt verdecken.
+- `time` setzt die Zeit für Render-Effekte in Sekunden (0 bis 86400). `render` in der Antwort enthält GPU, Dreiecke und Zähler für geladene und fehlende Ressourcen. Die Texturgröße ist bei Terrain auf 512, sonst auf 2048 Pixel begrenzt.
+
+Die CLI schreibt jeweils eine neue PNG-Datei. Sie nimmt dieselben Kameraoptionen entgegen. Bei mehreren Szenen im Mod mit `--scene` auswählen.
+
+```powershell
+& $ge --headless render "D:\Mods\FS25_Hof.zip" --scene hof.i3d --node 42 --ids --size 1600x900 --output hof.png | ConvertFrom-Json
+& $ge --headless render "D:\Maps\map.i3d" --overview --size 2048x2048 --output karte.png | ConvertFrom-Json
+& $ge --headless render "D:\Maps\map.i3d" --camera "10,6,20,0,0" --look-at "0,3,0" --fov 50 --time 2 --output einfahrt.png | ConvertFrom-Json
+& $ge --headless render "D:\Maps\map.i3d" --camera "10,400,20,0,-90" --ortho-height 120 --output ausschnitt.png | ConvertFrom-Json
+```
+
 ## Dateien und Grenzen
 
 - Einzelne I3Ds als neue I3D im selben Ordner exportieren. Für bearbeitete Shapes, Animationen und Terrain-Raster entstehen neue Begleitdateien. Unveränderte Ressourcen bleiben gemeinsam referenziert. Für Änderungen an weiteren XML-Dateien wie `modDesc.xml` den Mod-Ordner oder das ZIP öffnen.
 - Mod-Ordner und ZIPs ergeben ein neues ZIP mit der bearbeiteten I3D. Bei Ordnern greift die Dateiauswahl des Mod-Packers, u. a. ohne versteckte Dateien mit führendem Punkt. Für die CLI das ZIP neben den Eingabemod legen. Bestehende Ziele werden abgewiesen.
 - Jedes geöffnete Dokument bearbeitet eine Szene separat. Beim Export werden weitere Dateien aus der Quelle gelesen. Für eine zweite Szene desselben Mods das gerade exportierte ZIP erneut öffnen und ein weiteres Ausgabeziel wählen.
 - `modified` beschreibt Abweichungen vom Original, `unexported` Änderungen seit dem letzten Export. `save_as` wechselt die Quelle nicht.
-- Ohne Python wird nur Szenen-XML geladen. Der Python-Modus lädt zusätzlich referenzierte Shapes und verfügbare Geländehöhen. Für ZIPs legt er pro Dokument eine temporäre Kopie an, die beim Schließen entfernt wird. Die Grenzen liegen bei 16 GiB entpackter Größe und 256 MiB pro geladenem Szenen-XML.
-- `validate` bleibt eine XML-Prüfung. Für weitere Prüfungen und Werkzeuge wie Splines, Terrain, Materialien, Animationen und Mod-Daten siehe `api_reference`. Die gemeinsame Referenz enthält auch Desktop-Funktionen. Fenster, Zwischenablage, Renderaufträge und direkte Dateiausgaben sind headless gesperrt. Beim Modellimport `textures=False` verwenden. Lua wird nicht ausgeführt.
+- Ohne Python und Rendering wird nur Szenen-XML geladen. Bei aktivierter Kamera oder Python lädt der Server zusätzlich referenzierte Shapes und verfügbare Geländehöhen. Für ZIPs legt er pro Dokument eine temporäre Kopie an, die beim Schließen entfernt wird. Die Grenzen liegen bei 16 GiB entpackter Größe und 256 MiB pro geladenem Szenen-XML.
+- `validate` bleibt eine XML-Prüfung. Für weitere Prüfungen und Werkzeuge wie Splines, Terrain, Materialien, Animationen und Mod-Daten siehe `api_reference`. Die gemeinsame Referenz enthält auch Desktop-Funktionen. Fenster, Zwischenablage, Renderaufträge und direkte Dateiausgaben sind innerhalb von Python gesperrt. Bilder über das MCP-Werkzeug `screenshot` anfordern. Beim Modellimport `textures=False` verwenden. Lua wird nicht ausgeführt.
 - Nur vertrauenswürdige Skripte und Clients zulassen. Der Skriptschutz für MCP ist aktiv, direkte Python-Schreibzugriffe sind gesperrt. Die Ausführung erfolgt im selben Prozess. Der Schutz bietet keine vollständige Isolation gegen bösartigen Code.
 
 ## Prüfung nach dem Build
@@ -108,5 +143,6 @@ Ein Stapel entspricht einem Undo-Schritt. Scheitert ein Eintrag, rollt der Serve
 cargo build --release -p app
 python scripts/test_headless.py dist/betterGE.exe
 python scripts/test_headless_python.py dist/betterGE.exe
-cargo test --release -p app mcp::stdio
+python scripts/test_headless_render.py dist/betterGE.exe
+cargo test --release -p app mcp
 ```

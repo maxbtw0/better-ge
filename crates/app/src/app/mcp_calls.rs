@@ -1,7 +1,7 @@
 //! Aufrufe des MCP im UI-Thread ausführen, siehe [`crate::mcp`].
 
-mod capture;
-mod spatial;
+pub(crate) mod capture;
+pub(crate) mod spatial;
 
 use std::time::Duration;
 
