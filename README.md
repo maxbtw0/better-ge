@@ -8,7 +8,7 @@
 
 **Windows** · Deutsch und Englisch · kostenlos für nichtkommerzielle Projekte
 
-[Tempo](#tempo) · [Stärken](#stärken) · [Schwächen](#was-noch-nicht-rund-läuft) · [Loslegen](#loslegen) · [Logs und Ordner](#logs-und-eigene-dateien) · [Für Entwickler](#für-entwickler)
+[Tempo](#tempo) · [Stärken](#stärken) · [Schwächen](#was-noch-nicht-rund-läuft) · [Loslegen](#loslegen) · [Fehler oder Anregungen?](#fehler-oder-anregungen) · [Für Entwickler](#für-entwickler)
 
 ## Tempo
 
@@ -111,9 +111,17 @@ Ein fertiges Release gibt es noch nicht. Sobald es so weit ist, findest du unter
 
 Blender brauchst du nur für die Blender-Bridge.
 
-## Logs und eigene Dateien
+## Fehler oder Anregungen?
 
-**Etwas geht schief?** Öffne **Hilfe → Log-Datei anzeigen**, dann siehst du sie im Explorer. Bei einem Fehlerbericht hilft die Log-Datei sehr, nach einem Absturz auch der Absturzbericht. Schau vor dem Verschicken kurz hinein, denn darin stehen Dateipfade von deinem PC, oft auch mit deinem Windows-Namen.
+Schreib ein [Issue](../../issues), am besten eins pro Thema. Bei einem Fehler helfen diese Angaben:
+
+- Was hast du gemacht, was ist passiert und was hättest du erwartet?
+- Um welche Datei oder welchen Mod geht es?
+- Die Log-Datei über **Hilfe → Log-Datei anzeigen**, nach einem Absturz auch den Absturzbericht
+
+Schau vor dem Hochladen kurz in die Dateien, denn darin stehen Pfade von deinem PC, oft auch mit deinem Windows-Namen.
+
+## Logs und eigene Dateien
 
 Die Ordner öffnest du, indem du den Pfad in die Adresszeile des Explorers kopierst:
 
