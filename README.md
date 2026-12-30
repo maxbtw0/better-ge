@@ -103,7 +103,7 @@ Was als Nächstes kommt, steht in der [Roadmap](ROADMAP.md).
 
 ## Loslegen
 
-Ein fertiges Release gibt es noch nicht. Sobald es so weit ist, findest du unter [Releases](../../releases) die Datei `betterGE-Setup.exe`, die alles Nötige mitbringt. Bis dahin kannst du Better GE [selbst bauen](#für-entwickler).
+Lade für Windows `betterGE-Setup.exe` herunter. Der Installer bringt die Python-Laufzeit, die DirectX-Compilerdateien und das Blender-Add-on mit. [Better GE 0.9 Beta](../../releases/tag/v0.9.0-beta)
 
 1. Starte Better GE und prüfe unter **Bearbeiten → Einstellungen → Pfade** deine FS25-Installation.
 2. Öffne eine eigene I3D, oder erstelle mit **Datei → Neuer Mod aus Spielinhalt** eine Arbeitskopie eines Fahrzeugs oder Gebäudes.

@@ -1,4 +1,5 @@
 # große Binär-/Map-Daten (Referenzmap, Samples, generierte Testmaps)
+/mapUS.xml
 *.i3d
 *.i3d.shapes
 *.cache
