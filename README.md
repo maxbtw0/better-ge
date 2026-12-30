@@ -1,70 +1,74 @@
 # Better GE
 
-**Ein eigenständiger 3D-Editor für den Landwirtschafts-Simulator 25.** Er ersetzt den GIANTS Editor für alle I3Ds: Maps, Fahrzeuge, Gebäude, Geräte und andere Objekte. Better GE verbindet den vertrauten Aufbau des GIANTS Editors mit einer tiefen Blender-Integration und einer offenen Python-API für eigene Werkzeuge.
+**Der schnelle Ersatz für den GIANTS Editor.** Better GE öffnet, bearbeitet und speichert die I3D-Dateien des Landwirtschafts-Simulators 25: Fahrzeuge, Geräte, Gebäude und ganze Maps. Dazu kommen Werkzeuge, für die du sonst mehrere Programme brauchst.
 
-**Windows** · [Schnellstart](#schnellstart) · [Blender-Bridge](#blender-bridge) · [Werkzeuge](#werkzeuge) · [Python-API](#python-api) · [Ladezeiten](#ladezeiten)
+![Der Fendt 700 Vario in Better GE. Rechts stellt die Config-Vorschau Motor, Reifen und Ausstattung ein, das Modell zeigt das Ergebnis sofort.](docs/images/vario700.png)
 
-![Die US-Map aus FS25 in Better GE. Links der Scenegraph, in der Mitte der Ort mit Wasserturm und unten der Asset Browser.](docs/images/better-ge.png)
+**Windows** · Deutsch und Englisch · kostenlos für nichtkommerzielle Projekte
 
-## Blender-Bridge
+[Tempo](#tempo) · [Stärken](#stärken) · [Schwächen](#was-noch-nicht-rund-läuft) · [Loslegen](#loslegen) · [Für Entwickler](#für-entwickler)
 
-**Einen Fendt in Blender umlackieren, ohne das Fahrzeug neu aufzubauen.**
+## Tempo
 
-Beim Fendt 700 Vario hängen viele bewegliche Teile an gemeinsamen Meshes. Welche Vertices zu welchem Bauteil gehören, wie sich Schläuche beim Bewegen verformen und welcher Lack auf der Haube liegt, steckt in den GIANTS-spezifischen Fahrzeugdaten. Bei einem Umweg über ein allgemeines 3D-Austauschformat können diese Zuordnungen verloren gehen.
+Traktor öffnen, Farbe ändern, speichern, fertig. Better GE hat den Fendt 700 Vario in **unter einer Sekunde** auf dem Bildschirm. Die komplette US-Map steht nach gut sieben Sekunden, im GIANTS Editor dauert das über eine halbe Minute.
 
-Better GE behält die ursprüngliche I3D-Szene geöffnet. Die Bridge vergleicht den Stand aus Blender mit dem Ausgangszustand und zeigt dir vor dem Übernehmen, was sich geändert hat.
+![Balkendiagramm. Fendt 700 Vario: Better GE 0,9 Sekunden, GIANTS Editor 5,2 Sekunden. US-Map: Better GE 7,3 Sekunden, GIANTS Editor 32,2 Sekunden.](docs/images/ladezeiten.svg)
 
-[![Demo der Blender-Bridge am Fendt 700 Vario. Das grüne Fahrzeug wird in Blender rot lackiert und an Better GE zurückgesendet.](docs/images/fendt-bridge.gif)](docs/images/fendt-bridge.mp4)
+<details>
+<summary>So wurde gemessen</summary>
 
-[Demo als MP4 ansehen · 15 Sekunden](docs/images/fendt-bridge.mp4)
+Beide Programme öffnen dieselbe Originaldatei aus dem Spiel in einem neuen Prozess, abwechselnd und mit derselben Uhr. Ein Skript fotografiert dabei laufend das Fenster. Die Zeit endet, wenn sich die 3D-Ansicht nicht mehr sichtbar ändert. Bei Better GE müssen zusätzlich alle Texturen und Shader geladen sein.
 
-**Das Ergebnis am Fendt aus dem Basisspiel** · Von 76 Meshes sind vier Merged Meshes und drei gewichtete Skinned Meshes. Nach dem Lackwechsel war die gesamte `.i3d.shapes` **bytegleich mit dem Original**. In der I3D änderte sich genau eine Zeile, der Farbparameter `colorScale` von `vario700_mainChassis_mat`.
+| Datei | Läufe je Programm | Better GE | GIANTS Editor 10.0.14 |
+| --- | ---: | ---: | ---: |
+| `vario700.i3d` | 5 | **0,91 s** (0,88 bis 0,92) | 5,24 s (5,18 bis 5,75) |
+| `mapUS.i3d` | 3 | **7,30 s** (6,77 bis 7,55) | 32,21 s (31,96 bis 32,99) |
 
-| Was du in Blender bearbeitest | Was die Bridge übernimmt |
-| --- | --- |
-| **Merged Meshes** | Du bearbeitest die Geometrie in ihrer sichtbaren Position. Die Bridge rechnet geänderte Vertices beim Zurücksenden in das lokale Koordinatensystem des jeweiligen Bones zurück. |
-| **Skinned Meshes** | Bone-Zuordnungen und Gewichte stehen als Vertex-Gruppen zur Verfügung. Mit der Armature-Vorschau kannst du Verformungen in Blender prüfen. |
-| **Materialien** | Das Add-on macht GIANTS-Shader, Variationen, Parameter, Texturen und Slot-Namen zugänglich. Beim reinen Farbwechsel bleiben die übrigen Materialeigenschaften erhalten. |
-| **Szenenstruktur** | Du kannst Objekte kopieren, umhängen oder neu anlegen. Eine unveränderte Kopie teilt sich weiterhin die Geometrie mit dem Original. |
+- Angegeben ist der Median, in Klammern der schnellste und der langsamste Lauf.
+- Gemessen am 30.12.2026 auf einem PC mit Intel Core i5-12600KF, GeForce RTX 3070 und 32 GB RAM. Beide Programme hatten die Dateien vorher schon einmal geöffnet.
+- **Der erste Start nach einer Installation oder einem Update dauert länger**, weil Better GE dann die Shader vorbereitet. Beim Vario waren es einmalig 11,5 s.
+- Nach dem Laden lief die Startansicht der US-Map mit rund 57 Bildern pro Sekunde und der Vario mit rund 570, jeweils ohne VSync.
 
-### So probierst du es aus
+Nachmessen kannst du mit [`scripts/bench_load.py`](scripts/bench_load.py).
 
-1. Öffne eine Kopie deiner Fahrzeug-I3D in Better GE und wähle **Datei → In Blender öffnen**. Für ein einzelnes Bauteil gibt es **Auswahl in Blender öffnen**.
-2. Bearbeite das Fahrzeug in Blender. In der Seitenleiste findest du unter **Better GE** die GIANTS-Attribute und Materialien. Das Add-on wird beim Start mitgeladen.
-3. Klicke auf **An Better GE senden**. Prüfe die Änderungsliste im Editor und wähle **Übernehmen**. Die gesamte Übernahme lässt sich mit einem Undo rückgängig machen.
+</details>
 
-Du kannst aus derselben Blender-Sitzung mehrfach senden. Die Materialvorschau in Blender nähert die GIANTS-Shader an. Prüfe das endgültige Aussehen im Spiel.
+## Stärken
 
-[Technik und Grenzen der Bridge](docs/format/blender-bridge.md) · [Tests mit dem Fendt 700 Vario](crates/bridge/tests/vario.rs)
+### Fahrzeuge so sehen, wie der Shop sie zeigt
 
-## Werkzeuge
+In der I3D eines Traktors fehlen die Räder, weil das Spiel sie erst aus der Konfiguration ergänzt. Die **Config-Vorschau** setzt sie direkt ans offene Modell. Reifen, Felgenfarbe und Ausstattung wechselst du per Klick, I3D und XML bleiben dabei unverändert.
 
-### Fahrzeuge und Mods
+Aus derselben Einstellung rendert Better GE das **Shop-Bild** mit transparentem Hintergrund, auch als Serie über mehrere Fahrzeuge oder als 360°-Ansicht.
 
-- **FS22 → FS25** · Der Konverter übersetzt die alten `colorMat`-Belegungen des Fahrzeugshaders automatisch in passende FS25-Material-Presets. Dabei berücksichtigt er die UV-Belegung des Meshes. Unsichere Zuordnungen markiert er im Protokoll. Das Ergebnis landet in einem neuen Mod-Ordner. [Konvertierung im Detail](docs/fs22-konverter.md)
-- **Neuer Mod aus Spielinhalt** · Wähle ein Fahrzeug oder Gebäude aus dem Basisspiel. Better GE legt den Mod-Ordner mit `modDesc.xml`, Icon, Objekt-XML und I3D an. Texturen kannst du lokal mitnehmen.
-- **Materialbearbeitung** · Finde Materialien nach Name, ID oder Shader, prüfe ihre Verwendung und ersetze mehrere Materialien in einem Durchgang.
-- **Mesh-Viewer** · Vergleiche Geometrie und UVs in der 3D- und UV-Ansicht. Untersuche einzelne Subsets, Normalen und Vertex-Daten direkt im Editor.
+![Das Fenster „Icons“ mit dem fertigen Shop-Bild des Fendt 700 Vario auf transparentem Hintergrund.](docs/images/shop-bild.png)
 
-### Maps und Straßenbau
+### Materialien ohne Rätselraten
 
-- **Road Toolkit** · Zeichne den Straßenverlauf als Spline und passe Breite, Belag und Markierungen in der Live-Vorschau an. Ergänze Abbiegestreifen, T- und X-Kreuzungen, Kreisverkehre, Gehwege und Leitplanken. Beim Generieren kannst du das Gelände an die Fahrbahn anpassen.
-- **Asset Browser** · Durchsuche Basisspiel, Mod und eigene Ordner mit Vorschaubildern. Ziehe Modelle direkt in die Szene und speichere ganze Objektgruppen als wiederverwendbare Prefabs.
-- **Terrain und Vegetation** · Forme das Gelände, male Bodentexturen und Vegetation oder passe den Boden entlang einer Spline an. So folgt beispielsweise ein Feldweg dem Gelände und bekommt einen passenden Grünstreifen.
-- **Field Toolkit** · Zeichne Feldgrenzen, bearbeite Punkte und lege die Startfrucht fest. Die Feldansicht lässt sich für die Arbeit an der restlichen Map ausblenden.
-- **Map-Prüfung** · Findet schwebende Bäume und Decals, einen fehlenden Startpunkt, Fehler an Verkehrs-Splines und Parkplätzen sowie ungültige Rigid Bodies. Ein Klick zeigt die Stelle.
+Du siehst jedes Material mit Vorschaukugel, Name und ID und änderst Lack, Texturen und Shader-Werte direkt am Modell. **Ersetzen durch…** tauscht ein Material aus, auf Wunsch mehrere auf einmal. Presets bringen die GIANTS-Lacke mit, eigene speicherst du dazu.
 
-### Gebäude und platzierbare Objekte
+![Das Material-Fenster mit den 16 Materialien der Karosserie des Fendt 700 Vario.](docs/images/material.png)
 
-Das **Placeable Toolkit** verbindet die Gebäude-I3D mit der zugehörigen XML. Nimm die Bewegung eines Hallentors als Keyframes auf, weise Trigger und Sounds zu und spiele die Animation direkt im Editor ab. Aus ausgewählten Punkten kannst du Bereiche zum Freiräumen und Einebnen sowie Innenbereiche anlegen.
+### Blender und zurück, ohne etwas zu verlieren
 
-Ein Modell aus dem Asset Browser allein ist noch kein funktionsfähiges Placeable. Das Fenster **Placeables der Map** setzt ein Gebäude mit `uniqueId` und dem passenden Eintrag in der `placeables.xml`, prüft alle Einträge und bearbeitet die Baugrenze.
+Mit **Datei → In Blender öffnen** landet das Fahrzeug samt Materialien und Bones in Blender. **An Better GE senden** holt deine Änderungen zurück, und zwar nur die. Vorher siehst du eine Liste, hinterher reicht ein einziges Undo.
 
-## Python-API
+Getestet am Vario, bei dem viele bewegliche Teile in gemeinsamen Meshes stecken: Nach einem Lackwechsel in Blender war die Geometriedatei **bytegleich mit dem Original**. In der I3D hatte sich genau eine Zeile geändert.
 
-**Schreib dir die Werkzeuge, die dir beim Modden fehlen.** Die offene Python-API gibt dir Zugriff auf den Scenegraph, Transformationen, Materialien, Splines, Terrain, Felder und Assets. Du kannst einen Befehl in der Python-Konsole ausprobieren oder ein eigenes Werkzeug mit Fenster, Eingabefeldern und Live-Vorschau ins Skriptmenü einbauen.
+[![Der Vario wird in Blender rot lackiert und an Better GE zurückgesendet.](docs/images/fendt-bridge.gif)](docs/images/fendt-bridge.mp4)
 
-Der Lackwechsel aus der Demo geht auch direkt in der Python-Konsole von Better GE. Öffne dazu die I3D des Fendt 700 Vario und führe dieses Beispiel aus.
+### Werkzeuge für die ganze Map
+
+- **Road Toolkit** · Straßen als Linie zeichnen, mit Kreuzungen, Kreisverkehren, Markierungen, Gehwegen und Leitplanken. Das Gelände passt sich beim Generieren an.
+- **Field Toolkit** · Felder zeichnen, Punkte verschieben, Startfrucht festlegen.
+- **Terrain und Vegetation** · Höhe, Bodentexturen und Pflanzen malen oder nach Regeln verteilen lassen.
+- **Placeable Toolkit** · Tore und Türen animieren und im Editor abspielen, dazu Trigger, Sounds und Lichter.
+- **Asset Browser** · Spielinhalte und eigene Modelle mit Vorschaubild suchen und in die Szene ziehen. GLB, glTF, FBX und OBJ lassen sich direkt importieren.
+- **Map-Prüfung** · Findet schwebende Bäume, fehlende Startpunkte und fehlerhafte Verkehrswege und springt zur Stelle.
+
+### Automatisieren, was dich nervt
+
+Über 200 Funktionen stehen in **Python** bereit, mit Konsole, Script Editor und eigenen Fenstern. So wird der offene Vario rot:
 
 ```python
 import betterGE as ge
@@ -72,90 +76,49 @@ import betterGE as ge
 for material_id, name in ge.getMaterials():
     if name == "vario700_mainChassis_mat":
         ge.setMaterialParameter(material_id, "colorScale", "0.78 0.045 0.012")
-        print(f"{name} auf Rot gesetzt")
-        break
-else:
-    print("Kein passendes Fendt-Material gefunden")
 ```
 
-Speichere eigene Python-Dateien im Ordner `scripts/` neben der EXE. Sie erscheinen unter **Skripte → Nutzerskripte**. Unterordner werden zu Untermenüs. Bearbeiten kannst du sie direkt im **Script Editor** (**Skripte → Script Editor öffnen**) mit Syntaxprüfung und Vervollständigung. Änderungen an der Szene fasst Better GE pro Skriptlauf zu einem Undo-Schritt zusammen.
+Jeder Lauf ist ein Undo-Schritt. Über **MCP** können auch KI-Programme wie Claude mitarbeiten, und mit `--headless` läuft Better GE ganz [ohne Fenster](docs/headless.md).
 
-Die mitgelieferten Werkzeuge nutzen dieselbe API. Schau dir an, wie sie [Objekte entlang einer Spline verteilen](crates/scripting/scripts/Splines/place_objects_along_spline.py), [Zäune und Stromleitungen spannen](crates/scripting/scripts/Splines/fence_and_power_line.py) oder [entlang einer Spline malen](crates/scripting/scripts/Splines/paint_by_spline.py).
+> [!WARNING]
+> Skripte und KI-Programme können Dateien deiner Mods ändern oder löschen, und das nimmt Strg+Z nicht zurück. Führe nur Code aus, dem du vertraust, und lege vorher eine Sicherung an.
 
-> **Achtung:** Python-Skripte führen Code auf deinem PC aus und können Dateien ändern oder löschen. Dadurch kann es zu Datenverlust kommen. Führe nur Skripte aus, denen du vertraust, und sichere deine Mods. Der eingebaute Schutz (**Einstellungen → Skripte & MCP**) beschränkt Skripte auf den Mod der offenen I3D und freigegebene Ordner, ist aber keine vollständige Absicherung.
+## Was noch nicht rund läuft
 
-### KI-Programme (MCP)
+Better GE ist in Entwicklung. Arbeite mit Kopien deiner Mods und prüfe das Ergebnis im Spiel. Das sind die größten Baustellen:
 
-**Ohne Editorfenster** startet `betterGE.exe --headless --mcp --root "D:\Mods"` einen eigenständigen Server für I3Ds, Mod-Ordner und ZIPs. Mit `--write` kann die KI Szenenknoten bearbeiten und das Ergebnis als neue Datei exportieren. Die [Anleitung für Headless-Modus und CLI](docs/headless.md) zeigt die Einrichtung, Werkzeuge und Grenzen.
+- **Der Konverter FS22 → FS25 ist nicht ausgereift.** Er nimmt dir viel Handarbeit ab, liefert aber nicht immer einen fertigen Mod. In einer Testsammlung aus 52 Mods blieben zuletzt (23.12.2026) bei neun Punkte offen, die du selbst entscheiden musst. Auch ein Protokoll ohne Befund ersetzt keinen Spieltest. Eigene Lua-Skripte schreibt er nicht um, und die Konvertierung ganzer Maps ist noch neu. [Stand des Konverters](ROADMAP-CONVERTER.md)
+- **Das Bild gleicht dem Spiel nicht in allem.** Lack, Glas und Licht liegen nah am GIANTS Editor, viele Spezialshader sind aber noch nicht verglichen. Es fehlen Füllgut-Haufen, Partikel, Wind in Gras und Feldfrüchten und die Wassersimulation.
+- **Einiges wartet auf den Spieltest.** Das betrifft vor allem Straßenverkehr, animierte Tore und Gebäude, die mit Better GE auf die Map gesetzt wurden.
+- **Lua-Skripte des GIANTS Editors laufen nicht.** Viele bekannte Helfer sind als Python-Werkzeug schon eingebaut, deine eigenen musst du übertragen.
+- **Manche Fenster fehlen noch**, zum Beispiel für Partikel und Nachbearbeitungseffekte.
 
-Mit `--render` erhält die KI eine eigene Kamera pro Dokument. Sie kann mit `visible_objects` die sichtbaren Knoten abrufen, mit `screenshot` bis zu sechs Ziele farblich unterscheiden und mit `pick_pixel` Weltposition und Objekt-ID ermitteln. Eine Kartenübersicht erzeugt auch `betterGE.exe --headless render map.i3d --overview --size 2048x2048 --output karte.png`.
+Alles Offene steht in der [Aufgabenliste](docs/aufgaben.md).
 
-Für wiederholte Aufnahmen hält `betterGE.exe --headless start --session hof --root "D:\Mods"` die Szene nach dem Öffnen im Speicher. CLI und MCP teilen sich Kamera, Dokumente und Undo. Die [Anleitung zur Sitzung](docs/headless.md#dauerhafte-sitzung) zeigt auch die Umgebungssuche, automatische Kamerawahl und Vorher-Nachher-Bilder. Eine farbige Objektkarte entsteht mit einem Aufruf von `betterGE.exe --headless render map.i3d --overview --object-map --output objekte.png`.
+## Loslegen
 
-FS22-Mods konvertiert `betterGE.exe --headless convert FS22_Hof.zip --output FS25_Hof.zip` ohne Editorfenster. Mit `--dry-run` siehst du vorher alle Entscheidungen, bei Maps auch die Zuordnung der Texturen und Pflanzen. [So gibst du eigene Entscheidungen vor](docs/headless.md#fs22-mod-konvertieren).
+Ein fertiges Release gibt es noch nicht. Sobald es so weit ist, findest du unter **Releases** die Datei `betterGE-Setup.exe`, die alles Nötige mitbringt. Bis dahin kannst du Better GE [selbst bauen](#für-entwickler).
 
-Mit `--write --python` bietet der Server die Kamerawerkzeuge sowie `api_reference` und `run_python` an. Ein lokales Skript läuft auch direkt mit `betterGE.exe --headless run prüfung.py --input "D:\Mods\FS25_Hof.zip"`. Ohne `--output` werden die Änderungen beim Beenden verworfen. Aktiviere Python nur für vertrauenswürdige Skripte und Clients.
+1. Starte Better GE und prüfe unter **Bearbeiten → Einstellungen → Pfade** deine FS25-Installation.
+2. Öffne eine eigene I3D, oder erstelle mit **Datei → Neuer Mod aus Spielinhalt** eine Arbeitskopie eines Fahrzeugs oder Gebäudes.
+3. Speichere. Die Originaldateien des Spiels sind schreibgeschützt, du kannst sie nicht versehentlich ändern.
 
-**Mit geöffnetem Editor**
+Blender brauchst du nur für die Blender-Bridge.
 
-Claude Code, Claude Desktop und andere Programme mit MCP können über die Python-API an der offenen I3D arbeiten. Schalte den Server unter **Einstellungen → Skripte & MCP** ein und kopiere dort den Befehl zum Einrichten. Better GE muss dabei laufen.
+## Für Entwickler
 
-> **Achtung:** Die KI kann damit Code in Better GE ausführen, die I3D ändern und Dateien im Mod-Ordner überschreiben oder löschen. Lege vorher eine Sicherung an. Jeder Aufruf ist ein Undo-Schritt, Änderungen an Dateien nimmt Strg+Z aber nicht zurück.
-
-[API im Quellcode](crates/scripting/src/api.rs) · [Funktionen nach Themen](crates/scripting/src/api) · [Alle Standardskripte](crates/scripting/scripts)
-
-## Ladezeiten
-
-Wir haben die **originale US-Map** und den **Fendt 700 Vario** direkt aus derselben FS25-Installation geöffnet. Auf dem Testrechner meldete Better GE für die Map rund zehn Sekunden bis zur vollständigen Ressourcenbereitschaft. Beim kleinen Fahrzeug fiel die vom GIANTS Editor gemeldete Ladezeit deutlich kürzer aus.
-
-![US-Map und Fendt 700 Vario. Better GE meldete 10,57 und 4,76 Sekunden bis zur Ressourcenbereitschaft. Der GIANTS Editor meldete 22,54 und 0,27 Sekunden für die I3D.](docs/images/ladezeiten.svg)
-
-**Die Timer messen unterschiedliche Abschnitte.** Better GE wartet auch auf Texturen und GPU-Ressourcen. Der GIANTS Editor protokolliert eine Zeit für die jeweilige Haupt-I3D. Aus diesen Werten lässt sich kein exakter Geschwindigkeitsfaktor für den kompletten Programmstart ableiten.
-
-<details>
-<summary>Messwerte, Hardware und Testbedingungen</summary>
-
-| Datei aus dem Basisspiel | Better GE · Ressourcen bereit | GIANTS Editor 10.0.14 · I3D-Log |
-| --- | ---: | ---: |
-| `data/maps/mapUS/mapUS.i3d` | 10,571 s | 22,540 s |
-| `data/vehicles/fendt/vario700/vario700.i3d` | 4,757 s | 0,274 s |
-
-- Windows, Intel Core i5-12600KF, NVIDIA GeForce RTX 3070 und 32 GB RAM. Beide Dateien wurden jeweils in einem neuen Prozess geöffnet, zuerst im GIANTS Editor. Die Caches wurden nicht geleert.
-- Better GE lief als Release-Build mit `--bench 2`. Die zwei Sekunden für die anschließende FPS-Messung sind in den Ladezeiten nicht enthalten. Ein Kontrolllauf mit ausführlichem Log ergab 9,942 s für die Map und 4,839 s für den Fendt.
-- Der Kontrolllauf lud 516 Referenzdateien der Map und sechs des Fahrzeugs ohne fehlende Referenzen. Bei einigen Shadern der Map kam die Standardvorschau zum Einsatz.
-- Ein separater erster Versuch mit `--background` ergab 86,531 s und 12,330 s. Während des Versuchs lief zeitweise ein Compiler. Das Diagramm zeigt die regulären Fensterstarts. Die Ursache der Abweichung ist ungeklärt.
-- Die Werte sind Einzelmessungen. Die Zeit vom Doppelklick bis zur ersten möglichen Bearbeitung wurde nicht separat gemessen.
-
-</details>
-
-## Schnellstart
-
-1. Sobald das erste Windows-Release verfügbar ist, lade unter **Releases** die Datei `betterGE-Setup.exe` herunter und starte sie. Das Setup bringt Python und die benötigten Shader-Bibliotheken mit.
-2. Starte **Better GE** und prüfe in den Einstellungen den Pfad zu deiner FS25-Installation. Darüber findet der Editor die Dateien hinter `$data`.
-3. Öffne eine eigene I3D über **Datei → Öffnen** oder erstelle mit **Datei → Neuer Mod aus Spielinhalt** eine Arbeitskopie eines Fahrzeugs oder Gebäudes.
-
-Blender brauchst du nur für die Bridge. Falls Better GE die Installation nicht automatisch erkennt, kannst du den Pfad unter **Einstellungen → Blender** hinterlegen.
-
-> **Entwicklungsstand** · Arbeite mit Kopien deiner Mods und prüfe das Ergebnis im GIANTS Editor und im Spiel. Besonders bei konvertierten Materialien, Straßenverkehr und Reifenspuren stehen weitere Tests aus.
-
-<details>
-<summary>Für Entwickler · Better GE selbst kompilieren</summary>
-
-Unter Windows benötigst du Rust mit Cargo, die C++-Buildtools für MSVC und Python 3.12. Beim Start muss Windows die `python3.dll` finden.
+Better GE ist in Rust geschrieben und rendert mit wgpu über DirectX 12 oder Vulkan. Zum Bauen brauchst du Windows, Rust, die C++-Buildtools für MSVC und Python 3.12.
 
 ```powershell
-cargo build --release -p app
-cargo run --release -p app -- "C:\Mods\MeinHof\map.i3d"
+cargo run --release -p app -- "C:\Mods\MeinMod\fahrzeug.i3d"
 ```
 
-Mit NSIS und den weiteren [Build-Voraussetzungen](packaging/build.py) erzeugt `py -3.12 packaging/build.py` das Setup und das Blender-Add-on. Für das Add-on allein genügt `py -3.12 packaging/build.py --addon`.
+`py -3.12 packaging/build.py` baut zusätzlich den Installer und das Blender-Add-on nach `dist/`.
 
-[Architektur](docs/architecture.md) · [Dateiformate](docs/format) · [Roadmap](ROADMAP.md) · [Tests im GIANTS Editor](docs/ge-tests.md)
+[Architektur](docs/architecture.md) · [Dateiformate](docs/format) · [Python-API](crates/scripting/src/api.rs) · [Blender-Bridge](docs/format/blender-bridge.md) · [Tests im GIANTS Editor](docs/ge-tests.md) · [Roadmap](ROADMAP.md)
 
-</details>
+## Lizenz
 
-## Quellcode und Lizenz
+Better GE ist ein unabhängiges Community-Projekt von **maxbtw0** und gehört nicht zu GIANTS Software. Den Quellcode darfst du unter der [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0) für nichtkommerzielle Zwecke nutzen, anpassen und weitergeben. Gib dabei die Lizenz und den Urheberhinweis aus der [LICENSE](LICENSE) mit.
 
-Better GE ist ein unabhängiges Community-Projekt von **maxbtw0**. Der Quellcode ist öffentlich einsehbar. Du darfst ihn für nichtkommerzielle Projekte anpassen und unter den Bedingungen der [PolyForm Noncommercial License 1.0.0](https://spdx.org/licenses/PolyForm-Noncommercial-1.0.0.html) weitergeben. Gib dabei den Lizenztext oder dessen URL und den vollständigen Urheberhinweis aus der [LICENSE](LICENSE) mit.
-
-Die Rechte an Spielinhalten und Drittanbieterkomponenten bleiben bei den jeweiligen Rechteinhabern.
+Die Rechte an Spielinhalten und Drittanbieterkomponenten bleiben bei den jeweiligen Inhabern.
