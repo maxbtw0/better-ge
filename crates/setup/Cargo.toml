@@ -3,7 +3,7 @@ name = "setup"
 description = "Installer and uninstaller of Better GE"
 edition.workspace = true
 version.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [[bin]]
 name = "betterGE-Setup"

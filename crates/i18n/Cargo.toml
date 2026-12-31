@@ -2,7 +2,7 @@
 name = "i18n"
 edition.workspace = true
 version.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [dependencies]
 i18n_macros = { path = "../i18n_macros" }

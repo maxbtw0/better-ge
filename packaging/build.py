@@ -30,6 +30,8 @@ ADDON_SRC = ROOT / "crates/bridge/blender_addon"
 ADDON = "better_ge_bridge"
 SCRIPTS = ROOT / "crates/scripting/scripts"
 PY_DIR = "betterGE-python"
+LICENSE = ROOT / "LICENSE"
+LICENSE_NAME = "Better-GE-LICENSE.txt"
 
 # Teile der Standardbibliothek, die in einem eingebetteten Python nichts nützen.
 LIB_SKIP = {"__pycache__", "site-packages", "test", "idlelib", "tkinter", "turtledemo", "ensurepip", "venv", "lib2to3"}
@@ -46,12 +48,14 @@ def build_addon():
         dst = folder / p.relative_to(ADDON_SRC)
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(p, dst)
+    shutil.copy2(LICENSE, folder / ADDON / LICENSE_NAME)
     out = DIST / (ADDON + ".zip")
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for p in files:
             rel = p.relative_to(ADDON_SRC)
             if rel.parts[0] == ADDON:
                 z.write(p, rel.as_posix())
+        z.write(LICENSE, f"{ADDON}/{LICENSE_NAME}")
     print("Add-on:", out, "und", folder)
 
 
@@ -105,6 +109,7 @@ def find_dxc():
 def stage_program(stage):
     """Inhalt des Programmordners."""
     shutil.copy2(ROOT / "target/release/betterGE.exe", stage / "betterGE.exe")
+    shutil.copy2(LICENSE, stage / LICENSE_NAME)
     for f in find_dxc():
         shutil.copy2(f, stage / f.name)
     stage_python(stage)
@@ -112,6 +117,7 @@ def stage_program(stage):
     shutil.copytree(SCRIPTS, stage / "scripts", ignore=ignore)
     # Quellordner für den Installer, ZIP zum Nachinstallieren in Blender
     shutil.copytree(ADDON_SRC / ADDON, stage / "blender_addon" / ADDON, ignore=ignore)
+    shutil.copy2(LICENSE, stage / "blender_addon" / ADDON / LICENSE_NAME)
     shutil.copy2(DIST / (ADDON + ".zip"), stage / "blender_addon")
 
 
@@ -167,6 +173,7 @@ def build_installer():
     for name in ("betterGE.exe", "betterGE-Setup.exe"):
         check_build_paths(ROOT / "target/release" / name)
     shutil.copy2(ROOT / "target/release/betterGE.exe", DIST / "betterGE.exe")
+    shutil.copy2(LICENSE, DIST / LICENSE_NAME)
     out = DIST / "betterGE-Setup.exe"
     with tempfile.TemporaryDirectory(prefix="betterGE-", dir=DIST) as tmp:
         stage = Path(tmp)

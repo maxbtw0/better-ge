@@ -3,7 +3,7 @@ name = "scene"
 description = "Editor document model: lossless i3d as source of truth, derived scenegraph, commands, undo/redo"
 edition.workspace = true
 version.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [dependencies]
 i18n = { path = "../i18n" }

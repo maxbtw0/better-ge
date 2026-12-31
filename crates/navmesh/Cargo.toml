@@ -3,7 +3,7 @@ name = "navmesh"
 description = "Navigation mesh generation like the GIANTS Editor (Recast pipeline: voxelize, erode, watershed regions, contours, polygons)"
 edition.workspace = true
 version.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [dependencies]
 i18n = { path = "../i18n" }

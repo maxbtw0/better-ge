@@ -6,7 +6,7 @@
 
 [Installer herunterladen](https://github.com/maxbtw0/better-ge/releases/download/v0.9.0-beta/betterGE-Setup.exe) · [Release und weitere Downloads](https://github.com/maxbtw0/better-ge/releases/tag/v0.9.0-beta) · [Installationsanleitung](#installation-und-erster-start)
 
-Deutsch und Englisch · kostenlos für nichtkommerzielle Projekte
+Deutsch und Englisch · kostenlos auch für kommerzielle Projekte
 
 ![Der Fendt 700 Vario in Better GE. Rechts stellt die Config-Vorschau Motor, Reifen und Ausstattung ein, das Modell zeigt das Ergebnis sofort.](docs/images/vario700.png)
 
@@ -165,6 +165,10 @@ Ohne diese Projekte gäbe es Better GE so nicht:
 
 ## Lizenz
 
-Better GE ist ein unabhängiges Community-Projekt von **maxbtw0** und gehört nicht zu GIANTS Software. Den Quellcode darfst du unter der [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0) für nichtkommerzielle Zwecke nutzen, anpassen und weitergeben. Gib dabei die Lizenz und den Urheberhinweis aus der [LICENSE](LICENSE) mit.
+Better GE ist ein unabhängiges Community-Projekt von **maxbtw0** und gehört nicht zu GIANTS Software. Du darfst Better GE kostenlos herunterladen, auch für bezahlte Aufträge nutzen, den Code ändern und das Programm kostenlos weitergeben. Lege bei der Weitergabe die [Lizenz mit dem Urheberhinweis](LICENSE) bei.
+
+Wenn du einen Fork veröffentlichst oder eine veränderte Version weitergibst, stelle den vollständigen Quellcode deiner Version öffentlich und kostenlos unter derselben Lizenz bereit. Verlinke ihn bei EXE-Downloads und nenne **maxbtw0** in der README oder in der mitgelieferten Dokumentation als ursprünglichen Autor von Better GE.
+
+Der Verkauf des Quellcodes, der EXE und veränderter Versionen ist **maxbtw0** vorbehalten. Das gilt auch für die Weitergabe in kostenpflichtigen Paketen.
 
 Die Rechte an Spielinhalten und Drittanbieterkomponenten bleiben bei den jeweiligen Inhabern.

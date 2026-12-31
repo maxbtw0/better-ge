@@ -3,7 +3,7 @@ name = "collision"
 description = "Native collision cooking for GIANTS Engine shapes: `tm` triangle meshes (Bullet BVH + internal edge info) and `cm` convex hulls"
 edition.workspace = true
 version.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [dependencies]
 

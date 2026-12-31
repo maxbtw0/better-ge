@@ -3,7 +3,7 @@ name = "bridge"
 description = "Blender bridge for Better GE: export to Blender, minimal re-import of edited meshes, materials and attributes"
 edition.workspace = true
 version.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [dependencies]
 i18n = { path = "../i18n" }

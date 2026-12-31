@@ -1,16 +1,47 @@
-Better GE
-Required Notice: Copyright (c) 2026 maxbtw0 (Better GE)
+Better GE License 1.0
+Copyright (c) 2026 maxbtw0 (Better GE)
 
-The original Better GE code in this repository is licensed under the
-PolyForm Noncommercial License 1.0.0. The license terms are incorporated
-by reference and available at
+Scope
 
-https://polyformproject.org/licenses/noncommercial/1.0.0
+This license covers the original Better GE code made available by maxbtw0
+under these terms, including parts of that code and versions derived from it,
+in source and compiled form (the Software).
 
-SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+Use and modification
 
-When distributing any part of the software, include the license terms
-or the URL above and preserve the Required Notice line above.
+You may use, copy, and modify the Software for any purpose, including
+commercial purposes. You may charge for work done with the Software and for
+outputs you create with it, subject to any rights that apply to those outputs.
+
+Distribution
+
+You may distribute the Software free of charge under this license, in original
+or modified form, provided you include this license and preserve the copyright
+notice above.
+Selling a copy or otherwise requiring payment to obtain a copy of the Software,
+including as part of a paid bundle, requires separate permission from maxbtw0.
+
+Forks and modified versions
+
+If you publish a fork or distribute a modified version, you must release it
+under this same license and make its complete corresponding source code
+publicly available free of charge. Supply the source in the form used to make
+changes, including your changes and the scripts needed to build your version.
+Include a link to the corresponding source with any distribution of your
+version in compiled form.
+
+Credit maxbtw0 as the original author of Better GE in the README or other
+prominent documentation that accompanies your version. For example, use
+"Based on Better GE by maxbtw0."
+
+Third-party rights
 
 Third-party code and assets remain subject to their respective licenses.
-This license grants no rights to GIANTS Software game assets.
+Rights to use GIANTS Software game assets must come from their respective
+rights holders or applicable law.
+
+Warranty and liability
+
+To the extent permitted by applicable law, the Software is provided as is,
+without warranties, and maxbtw0 is not liable for damages arising from the
+use of the Software.
